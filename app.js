@@ -1,0 +1,287 @@
+'use strict';
+/* ===== Finanças da Manu — igual à planilha: entradas, saídas, o que sobra, débito e crédito ===== */
+
+const cfg = window.APP_CONFIG;
+const sb = cfg ? supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY) : null;
+
+/* ---------- utilidades ---------- */
+const $ = s => document.querySelector(s);
+const brl = v => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const ym = d => d.slice(0, 7);
+const addMonths = (s, n) => { let [y, m] = s.split('-').map(Number); m += n - 1; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return `${y}-${pad(m + 1)}`; };
+const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const monthName = m => `${MESES[Number(m.slice(5)) - 1]} de ${m.slice(0, 4)}`;
+const shortName = m => `${MESES[Number(m.slice(5)) - 1].slice(0, 3)}/${m.slice(2, 4)}`;
+const sum = (arr, f = x => x) => arr.reduce((a, x) => a + Number(f(x)), 0);
+const round2 = n => Math.round(n * 100) / 100;
+const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+const parseMoney = v => {
+  let s = String(v ?? '').trim().replace(/[R$\s]/g, '');
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  const n = parseFloat(s);
+  return isNaN(n) ? 0 : n;
+};
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 2600); }
+function openModal(html) { const m = $('#modal'); m.innerHTML = `<div class="sheet">${html}</div>`; m.hidden = false; }
+function closeModal() { $('#modal').hidden = true; $('#modal').innerHTML = ''; }
+
+/* ---------- estado e dados ---------- */
+// Os lançamentos ficam na tabela "transactions", presos a uma conta só deste app ("Planilha da Manu").
+// Ela é marcada como reserva e a categoria como transferência, para o app antigo ignorar tudo isso.
+const ACCT_NAME = 'Planilha da Manu', CAT_NAME = 'Planilha (app novo)';
+const S = { user: null, acct: null, cat: null, rows: [], month: null, view: 'mes', authErr: '', loaded: false };
+const FIRST = '2026-12', LAST = '2027-12';
+const isSpecial = r => r.description.startsWith('__');
+const isGasto = r => r.description.startsWith('Gasto: ');
+const gastoCat = r => r.description.slice(7).split(' · ')[0];
+const rowsOf = m => S.rows.filter(r => r.date.slice(0, 7) === m && !isSpecial(r));
+const limite = () => { const r = S.rows.find(x => x.description === '__limite'); return r ? Number(r.amount) : 9000; };
+const reservaRow = m => S.rows.find(r => r.description === '__reserva' && r.date.slice(0, 7) === m);
+
+async function fetchRows() {
+  let out = [], from = 0;
+  for (;;) {
+    const { data, error } = await sb.from('transactions').select('*').eq('account_id', S.acct.id).order('id').range(from, from + 999);
+    if (error) throw error;
+    out = out.concat(data); if (data.length < 1000) break; from += 1000;
+  }
+  S.rows = out;
+}
+async function ensureSetup() {
+  const get = async q => { const { error, data } = await q; if (error) throw error; return data; };
+  const accts = await get(sb.from('accounts').select('*'));
+  S.acct = accts.find(a => a.name === ACCT_NAME);
+  if (!S.acct) S.acct = (await get(sb.from('accounts').insert({ name: ACCT_NAME, kind: 'account', initial_balance: 0, reserve: true }).select()))[0];
+  const cats = await get(sb.from('categories').select('*'));
+  S.cat = cats.find(c => c.name === CAT_NAME);
+  if (!S.cat) S.cat = (await get(sb.from('categories').insert({ name: CAT_NAME, type: 'expense', icon: '📋', color: '#0f9d73', is_transfer: true }).select()))[0];
+  await fetchRows();
+}
+const newRow = (m, type, description, amount, date) => ({ type, description, amount: round2(amount), date: date || `${m}-01`, category_id: S.cat.id, account_id: S.acct.id, paid: false });
+async function insertRows(rows) {
+  for (let i = 0; i < rows.length; i += 200) { const { error } = await sb.from('transactions').insert(rows.slice(i, i + 200)); if (error) throw error; }
+}
+
+/* ---------- contas (as mesmas da planilha) ---------- */
+const EST_CATS = ['Uber', 'Mercado', 'Roupas e calçados', 'Coisas de casa'];
+const estLine = (outs, cat) => outs.find(r => !isGasto(r) && norm(r.description).startsWith(norm(cat)));
+function prevAuto(m, r) {   // "Separado em janeiro": é o que foi separado no mês anterior para as contas deste mês
+  const prev = S.rows.find(x => x.date.slice(0, 7) === addMonths(m, -1) && x.type === 'expense' && /^separado para as contas/i.test(x.description));
+  return prev ? Number(prev.amount) : Number(r.amount);
+}
+function calc(m) {
+  const all = rowsOf(m), regs = all.filter(r => !isGasto(r)), gastos = all.filter(isGasto);
+  const ins = regs.filter(r => r.type === 'income').map(r => { const auto = /^separado em /i.test(r.description); return { r, auto, v: auto ? prevAuto(m, r) : Number(r.amount) }; });
+  const outs = regs.filter(r => r.type === 'expense');
+  const spentBy = c => sum(gastos.filter(g => norm(gastoCat(g)) === norm(c)), g => g.amount);
+  const estimLines = EST_CATS.map(c => estLine(outs, c)).filter(Boolean);
+  let totOut = sum(outs.filter(r => !estimLines.includes(r)), r => r.amount);
+  const est = {};
+  EST_CATS.forEach(c => { const l = estLine(outs, c), sp = spentBy(c), base = l ? Number(l.amount) : 0; est[c] = { line: l, spent: sp, base, eff: Math.max(base, sp) }; totOut += est[c].eff; });
+  totOut += sum(gastos.filter(g => !EST_CATS.some(c => norm(c) === norm(gastoCat(g)))), g => g.amount);
+  const totIn = sum(ins, x => x.v), sobra = totIn - totOut, rr = reservaRow(m), reserva = rr ? Number(rr.amount) : 0;
+  const debito = Math.max(0, sobra - reserva), credito = Math.min(debito, limite());
+  return { m, ins, outs, gastos, est, totIn, totOut, sobra, reserva, debito, credito, status: sobra < 0 ? 'bad' : debito === 0 ? 'warn' : 'ok' };
+}
+
+/* ---------- telas ---------- */
+function monthNav() {
+  const m = S.month;
+  return `<div class="monthnav"><button data-a="prev" ${m <= FIRST ? 'disabled' : ''}>‹</button><b>${monthName(m)}</b><button data-a="next" ${m >= LAST ? 'disabled' : ''}>›</button></div>`;
+}
+function lineRow(r, v, opts = {}) {
+  const sub = opts.sub ? `<small>${opts.sub}</small>` : '';
+  return `<div class="lrow ${opts.est ? 'est' : ''}" ${opts.auto ? '' : `data-a="edit" data-id="${r.id}"`}><div class="ld"><b>${esc(r.description)}</b>${sub}</div><span class="lv ${r.type === 'income' ? 'inc' : ''}">${brl(v)}</span></div>`;
+}
+function viewMes() {
+  const c = calc(S.month);
+  const estRows = c.outs.map(r => {
+    const e = EST_CATS.find(k => c.est[k].line === r);
+    if (!e) return lineRow(r, r.amount);
+    const x = c.est[e];
+    return lineRow(r, x.eff, { est: true, sub: x.spent ? `já gastei ${brl(x.spent)}${x.spent > x.base ? ' (passou da estimativa)' : ' de ' + brl(x.base)}` : 'estimativa, toque para mudar' });
+  }).join('');
+  const extraEst = EST_CATS.filter(k => !c.est[k].line && c.est[k].spent).map(k => `<div class="lrow"><div class="ld"><b>${k}</b><small>gastos anotados</small></div><span class="lv">${brl(c.est[k].eff)}</span></div>`).join('');
+  const outros = c.gastos.filter(g => !EST_CATS.some(k => norm(k) === norm(gastoCat(g))));
+  const gastosHtml = c.gastos.length ? `<div class="lsec"><h3>Gastos que anotei</h3>${[...c.gastos].sort((a, b) => a.date.localeCompare(b.date)).map(g => `<div class="lrow" data-a="edit" data-id="${g.id}"><div class="ld"><b>${esc(g.description.slice(7))}</b><small>${g.date.slice(8)}/${g.date.slice(5, 7)}</small></div><span class="lv">${brl(g.amount)}</span></div>`).join('')}<div class="lnote"><span>${outros.length ? 'Os gastos fora de Uber, Mercado, Roupas e Coisas de casa somam nas saídas.' : 'Entram dentro da estimativa de cada item.'}</span></div></div>` : '';
+  const flag = c.status === 'bad' ? `Não fecha: faltam ${brl(-c.sobra)}` : c.debito === 0 ? 'Fecha, mas sem folga' : 'Com folga';
+  return `<div class="top"><h1>Olá, Manu</h1></div>${monthNav()}
+    <div class="lsec"><h3>Entradas do mês</h3>${c.ins.map(x => lineRow(x.r, x.v, { auto: x.auto, sub: x.auto ? 'vem do que foi separado no mês anterior' : '' })).join('') || '<div class="empty">Nada ainda.</div>'}
+      <button class="addbtn" data-a="add" data-id="income">+ Entrada</button><div class="ltot in"><span>Total de entradas</span><b>${brl(c.totIn)}</b></div></div>
+    <div class="lsec"><h3>Saídas do mês</h3>${estRows}${extraEst}
+      <button class="addbtn" data-a="add" data-id="expense">+ Saída</button><div class="ltot out"><span>Total de saídas</span><b>${brl(c.totOut)}</b></div></div>
+    ${gastosHtml}
+    <div class="card res"><div class="rrow"><span>Quanto sobra</span><b class="${c.sobra < 0 ? 'exp' : ''}">${brl(c.sobra)}</b></div>
+      <div class="rrow" data-a="reserva"><span>Reserva de segurança <small>(toque para mudar)</small></span><b>${brl(c.reserva)}</b></div></div>
+    <div class="gcard ${c.status}"><small>Quanto ainda posso gastar no débito</small><b>${brl(c.debito)}</b><span>${flag}</span></div>
+    <div class="gcard ${c.status}"><small>Quanto ainda posso gastar no cartão de crédito</small><b>${brl(c.credito)}</b><span>limite do cartão: ${brl(limite())}</span></div>
+    <p class="hint">Débito e cartão são o mesmo dinheiro: não some os dois. Linhas amarelas são estimativas e podem ser editadas.</p>`;
+}
+function viewTodos() {
+  const ms = []; for (let m = FIRST; m <= LAST; m = addMonths(m, 1)) ms.push(m);
+  return `<div class="top"><h1>Todos os meses</h1></div><div class="card tbl">
+    <div class="thead"><span>Mês</span><span>Entra</span><span>Sai</span><span>Débito</span></div>
+    ${ms.map(m => { const c = calc(m); return `<div class="trow ${c.status}" data-a="open-month" data-id="${m}"><span><i></i>${shortName(m)}</span><span>${brl(c.totIn)}</span><span>${brl(c.totOut)}</span><b>${brl(c.debito)}</b></div>`; }).join('')}</div>
+    <p class="hint">Verde: sobra. Amarelo: fecha, sem folga. Vermelho: não fecha. Toque num mês para abrir.</p>`;
+}
+function viewMais() {
+  return `<div class="top"><h1>Mais</h1></div>
+    <div class="card"><div class="menuitem" data-a="limit"><div><b>Limite do cartão</b><small>${brl(limite())}</small></div>›</div>
+      <div class="menuitem" data-a="import"><div><b>Importar da planilha (Excel)</b><small>Atualiza entradas, saídas e reservas dos meses que estiverem na planilha</small></div>›</div></div>
+    <input type="file" id="xlsxfile" accept=".xlsx,.xls" hidden>
+    <div class="card"><small>${esc(S.user.email)}</small><div class="actions"><button class="btn danger" data-a="logout">Sair</button></div></div>`;
+}
+function viewVazio() {
+  return `<div class="top"><h1>Olá, Manu</h1></div><div class="card"><h3>Primeiro acesso</h3><p>Escolha a planilha do Excel (com uma aba por mês, de dezembro de 2026 a dezembro de 2027). Os dados antigos do app não são apagados.</p><button class="btn block" data-a="import">Escolher a planilha</button><input type="file" id="xlsxfile" accept=".xlsx,.xls" hidden></div>`;
+}
+const NAV = [['mes', '📅', 'Mês'], ['todos', '📊', 'Todos'], ['quick', '+', 'Anotar gasto'], ['mais', '⋯', 'Mais']];
+function render() {
+  const app = $('#app');
+  if (!sb) { app.innerHTML = '<div class="login"><h1>Falta configurar</h1></div>'; return; }
+  if (!S.user) return renderLogin();
+  if (!S.loaded) { app.innerHTML = '<div class="login"><p>Carregando…</p></div>'; return; }
+  const body = !S.rows.length ? viewVazio() : ({ mes: viewMes, todos: viewTodos, mais: viewMais }[S.view])();
+  app.innerHTML = `<div class="shell"><nav class="nav"><div class="brand">💚 Finanças</div>${NAV.map(([v, i, l]) => v === 'quick' ? `<button class="quick" data-a="quick"><span>${i}</span>${l}</button>` : `<button class="${S.view === v ? 'on' : ''}" data-a="goto" data-id="${v}"><span>${i}</span>${l}</button>`).join('')}</nav><main class="main">${body}</main></div>`;
+}
+function renderLogin() {
+  $('#app').innerHTML = `<div class="login"><h1>💚 Finanças da Manu</h1><p>Entre para ver suas finanças em qualquer aparelho.</p>
+    <form data-form="login"><label>E-mail</label><input name="email" type="email" required autocomplete="username"><label>Senha</label><input name="password" type="password" required autocomplete="current-password">
+    <div class="err">${esc(S.authErr)}</div><div class="actions"><button class="btn">Entrar</button></div></form></div>`;
+}
+
+/* ---------- formulários ---------- */
+function lineForm(r, type) {
+  return `<h2>${r ? 'Editar' : type === 'income' ? 'Nova entrada' : 'Nova saída'}</h2><form data-form="line" data-id="${r?.id || ''}" data-type="${r?.type || type}">
+    <label>Descrição</label><input name="description" value="${esc(r?.description || '')}" required>
+    <label>Valor</label><input name="amount" inputmode="decimal" placeholder="0,00" value="${r ? String(r.amount).replace('.', ',') : ''}" required>
+    <div class="actions">${r ? '<button type="button" class="btn danger" data-a="del" data-id="' + r.id + '">Excluir</button>' : ''}<button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`;
+}
+const QCATS = [['Uber', '🚕'], ['Mercado', '🛒'], ['Roupas e calçados', '👟'], ['Coisas de casa', '🛋️'], ['Remédios e consultas', '💊'], ['Outro', '📦']];
+function quickForm() {
+  let last = ''; try { last = localStorage.getItem('qcat') || ''; } catch { }
+  return `<h2>Anotar gasto</h2><form data-form="quick">
+    <input class="bigamt" name="amount" inputmode="decimal" placeholder="R$ 0,00" required autofocus autocomplete="off">
+    <div class="qgrid">${QCATS.map(([n, i], k) => `<label class="qc"><input type="radio" name="cat" value="${n}" ${(last ? last === n : k === 0) ? 'checked' : ''}><span>${i}<b>${n}</b></span></label>`).join('')}</div>
+    <input name="note" placeholder="Anotação (opcional)" autocomplete="off">
+    <div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar gasto</button></div></form>`;
+}
+
+/* ---------- gravação ---------- */
+async function run(p, ok) {
+  try { await p; await fetchRows(); closeModal(); render(); if (ok) toast(ok); }
+  catch (e) { console.error(e); toast('Erro: ' + (e.message || e)); }
+}
+const chk = async q => { const { error } = await q; if (error) throw error; };
+async function submitForm(form) {
+  const f = Object.fromEntries(new FormData(form)), kind = form.dataset.form;
+  if (kind === 'login') {
+    const { error } = await sb.auth.signInWithPassword({ email: f.email.trim(), password: f.password });
+    if (error) { S.authErr = 'E-mail ou senha incorretos.'; return renderLogin(); }
+    S.authErr = ''; return boot();
+  }
+  if (kind === 'line') {
+    const v = parseMoney(f.amount), id = form.dataset.id;
+    if (!(v >= 0)) return toast('Informe o valor');
+    if (id) return run(chk(sb.from('transactions').update({ description: f.description.trim(), amount: round2(v) }).eq('id', id)), 'Salvo');
+    return run(chk(sb.from('transactions').insert(newRow(S.month, form.dataset.type, f.description.trim(), v))), 'Adicionado');
+  }
+  if (kind === 'quick') {
+    const v = parseMoney(f.amount); if (!(v > 0)) return toast('Informe o valor');
+    try { localStorage.setItem('qcat', f.cat); } catch { }
+    const d = today(), mm = ym(d) >= FIRST && ym(d) <= LAST ? ym(d) : S.month;
+    const desc = `Gasto: ${f.cat}${f.note?.trim() ? ' · ' + f.note.trim() : ''}`;
+    return run(chk(sb.from('transactions').insert(newRow(mm, 'expense', desc, v, ym(d) === mm ? d : `${mm}-01`))), 'Gasto anotado ✓');
+  }
+  if (kind === 'reserva') {
+    const v = parseMoney(f.amount), rr = reservaRow(S.month);
+    return run(chk(rr ? sb.from('transactions').update({ amount: round2(v) }).eq('id', rr.id) : sb.from('transactions').insert(newRow(S.month, 'expense', '__reserva', v))), 'Reserva atualizada');
+  }
+  if (kind === 'limit') {
+    const v = parseMoney(f.amount), r = S.rows.find(x => x.description === '__limite');
+    return run(chk(r ? sb.from('transactions').update({ amount: round2(v) }).eq('id', r.id) : sb.from('transactions').insert(newRow('2000-01', 'expense', '__limite', v, '2000-01-01'))), 'Limite atualizado');
+  }
+}
+
+/* ---------- importar do Excel (mesmo formato da planilha) ---------- */
+const MN = Object.fromEntries(MESES.map((n, i) => [norm(n), i + 1]));
+function parseWorkbook(wbk) {
+  const out = {};
+  wbk.SheetNames.forEach(name => {
+    const [nm, ano] = name.trim().split(/\s+/), mes = MN[norm(nm)];
+    if (!mes || !/^\d{4}$/.test(ano || '')) return;
+    const ws = wbk.Sheets[name], rng = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+    rng.s.c = 0; rng.s.r = 0; ws['!ref'] = XLSX.utils.encode_range(rng);     // a planilha começa na coluna B: força começar na A
+    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+    const d = { in: [], out: [], reserva: 0 }; let mode = null;
+    aoa.forEach(r => {
+      const b = String(r[1] ?? '').trim(), c = r[2];
+      if (!b) return;
+      if (norm(b).startsWith('entradas do')) { mode = 'in'; return; }
+      if (norm(b).startsWith('saidas do')) { mode = 'out'; return; }
+      if (norm(b).startsWith('total de')) { mode = null; return; }
+      if (norm(b).startsWith('reserva de seguranca')) { d.reserva = Number(c) || 0; return; }
+      if (mode && typeof c === 'number') d[mode].push([b.replace(/\s+/g, ' '), round2(c)]);
+    });
+    out[`${ano}-${pad(mes)}`] = d;
+  });
+  return out;
+}
+async function readImport(file) {
+  try {
+    const wbk = XLSX.read(await file.arrayBuffer(), { type: 'array' }), data = parseWorkbook(wbk);
+    const ms = Object.keys(data).filter(m => m >= FIRST && m <= LAST).sort();
+    if (!ms.length) return toast('Não achei abas de meses (ex.: "Janeiro 2027")');
+    const n = sum(ms, m => data[m].in.length + data[m].out.length);
+    if (!confirm(`Importar ${ms.length} meses (${shortName(ms[0])} a ${shortName(ms[ms.length - 1])}) com ${n} linhas?\n\nIsso substitui as entradas, saídas e reservas desses meses. Os gastos que você anotou pelo botão + ficam.`)) return;
+    const del = S.rows.filter(r => ms.includes(r.date.slice(0, 7)) && !isGasto(r)).map(r => r.id);
+    const rows = [];
+    ms.forEach(m => { data[m].in.forEach(([d, v]) => rows.push(newRow(m, 'income', d, v))); data[m].out.forEach(([d, v]) => rows.push(newRow(m, 'expense', d, v))); rows.push(newRow(m, 'expense', '__reserva', data[m].reserva)); });
+    return run((async () => { for (let i = 0; i < del.length; i += 100) await chk(sb.from('transactions').delete().in('id', del.slice(i, i + 100))); await insertRows(rows); })(), 'Planilha importada');
+  } catch (e) { console.error(e); toast('Não consegui ler a planilha: ' + (e.message || e)); }
+}
+
+/* ---------- eventos ---------- */
+document.addEventListener('click', async e => {
+  const el = e.target.closest('[data-a]'); if (!el) return;
+  const a = el.dataset.a, id = el.dataset.id, byId = () => S.rows.find(r => r.id === id);
+  if (el.tagName === 'BUTTON' && el.disabled) return;
+  switch (a) {
+    case 'close': return closeModal();
+    case 'goto': S.view = id; return render();
+    case 'prev': S.month = addMonths(S.month, -1); return render();
+    case 'next': S.month = addMonths(S.month, 1); return render();
+    case 'open-month': S.month = id; S.view = 'mes'; return render();
+    case 'add': return openModal(lineForm(null, id));
+    case 'edit': return openModal(lineForm(byId()));
+    case 'del': if (!confirm('Excluir esta linha?')) return; return run(chk(sb.from('transactions').delete().eq('id', id)), 'Excluído');
+    case 'quick': return openModal(quickForm());
+    case 'reserva': return openModal(`<h2>Reserva de segurança</h2><form data-form="reserva"><label>Quanto guardar em ${monthName(S.month)}</label><input name="amount" inputmode="decimal" value="${String(calc(S.month).reserva).replace('.', ',')}" required autofocus><small>É o que você não pretende gastar. Sai do que sobra antes de mostrar o débito e o crédito.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
+    case 'limit': return openModal(`<h2>Limite do cartão</h2><form data-form="limit"><label>Limite total</label><input name="amount" inputmode="decimal" value="${String(limite()).replace('.', ',')}" required autofocus><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
+    case 'import': return $('#xlsxfile').click();
+    case 'logout': await sb.auth.signOut(); S.user = null; S.loaded = false; return render();
+  }
+});
+document.addEventListener('submit', e => { const form = e.target.closest('form[data-form]'); if (!form) return; e.preventDefault(); submitForm(form); });
+document.addEventListener('change', e => { if (e.target.id === 'xlsxfile' && e.target.files[0]) { readImport(e.target.files[0]); e.target.value = ''; } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+/* ---------- início ---------- */
+async function boot() {
+  try {
+    const { data } = await sb.auth.getSession();
+    S.user = data.session?.user || null;
+    if (!S.user) return renderLogin();
+    S.loaded = false; render();
+    await ensureSetup();
+    const t = ym(today()); S.month = t >= FIRST && t <= LAST ? t : FIRST;
+    S.loaded = true; render();
+  } catch (e) {
+    console.error(e);
+    $('#app').innerHTML = `<div class="login"><h1>Ops 😕</h1><p>Não consegui carregar os dados: ${esc(e.message || e)}</p><button class="btn" onclick="location.reload()">Tentar de novo</button></div>`;
+  }
+}
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => { });
+boot();
