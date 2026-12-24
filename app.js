@@ -144,7 +144,7 @@ function simulate() {
       if (estLines.has(r)) return;
       const d = dayOf(r), f = flows[d], inc = r.type === 'income';
       const v = inc && /^separado em /i.test(r.description) ? prevAuto(m, r) : Number(r.amount);
-      if (inc) { f.inV += v; f.ins.push(r.description); } else { f.outV += v; f.outs.push(isGasto(r) ? r.description.slice(7) : r.description); }
+      if (inc) { f.inV += v; f.ins.push({ n: r.description, v }); } else { f.outV += v; f.outs.push({ n: isGasto(r) ? r.description.slice(7) : r.description, v }); }
     });
     const estDay = sum(EST_CATS, k => Math.max(0, c.est[k].eff - c.est[k].spent)) / n;   // o que falta da estimativa, espalhado pelos dias
     const days = [], reserva = c.reserva;
@@ -154,6 +154,18 @@ function simulate() {
       days.push({ d, date, past, ins: f.ins, outs: f.outs, inV: f.inV, outV: f.outV + (past ? 0 : estDay), est: past ? 0 : estDay, saldo: bal,
         status: past ? 'past' : bal < 0 ? 'bad' : bal < reserva ? 'warn' : 'ok' });
     }
+    // diária: o que sobra livre no mês dividido pelos dias que faltam; o que não for gasto num dia soma no dia seguinte
+    const extra = Array(n + 1).fill(0);
+    all.filter(r => isGasto(r) && !EST_CATS.some(k => norm(k) === norm(gastoCat(r)))).forEach(r => { extra[dayOf(r)] += Number(r.amount); });
+    const nFree = days.filter(x => !x.past).length, gross = c.debito + sum(extra), diaria = nFree ? gross / nFree : 0;
+    let k = 0, spent = 0;
+    days.forEach(x => {
+      spent += extra[x.d];
+      if (x.past) return;
+      k++; x.diaria = diaria; x.acum = diaria * k; x.rest = x.acum - spent; x.extra = extra[x.d];
+      x.pode = Math.max(0, Math.min(x.rest, Math.max(0, x.saldo)));
+    });
+    days.diaria = diaria; days.gross = gross;
     out[m] = days;
   }
   return out;
@@ -166,16 +178,34 @@ function viewDias() {
     ? `<div class="dsum bad"><b>🔴 ${red.length} ${red.length > 1 ? 'dias' : 'dia'} no vermelho</b><span>${red.length > 1 ? `de ${pad(red[0].d)} a ${pad(red[red.length - 1].d)}` : `dia ${pad(red[0].d)}`}: o saldo da conta fica negativo. Pior saldo: ${brl(Math.min(...red.map(x => x.saldo)))}</span></div>`
     : `<div class="dsum ok"><b>🟢 Nenhum dia no vermelho</b><span>${days.every(x => x.past) ? 'Mês já passou.' : 'O saldo da conta fica positivo o mês todo.'}</span></div>`;
   const rows = days.map(x => {
-    const items = [...x.ins.map(t => `<span class="n pl">+ ${esc(t)}</span>`), ...x.outs.map(t => `<span class="n mi">− ${esc(t)}</span>`)].join('');
+    const items = [...x.ins.map(t => `<span class="n pl">+ ${esc(t.n)}</span>`), ...x.outs.map(t => `<span class="n mi">− ${esc(t.n)}</span>`)].join('');
     const dow = WEEK[new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, x.d).getDay()];
     const real = x.outV - x.est;
     return `<div class="drow ${lvl(x)} ${x.past ? 'past' : ''}"><div class="dd"><b>${pad(x.d)}</b><small>${dow}</small></div>
       <div class="dm">${x.past ? '<small>já passou</small>' : items || '<small>só o dia a dia</small>'}${!x.past && (x.inV || real > 0) ? `<small>${x.inV ? '+' + brl(x.inV) + ' ' : ''}${real > 0 ? '−' + brl(real) : ''}</small>` : ''}</div>
       <b class="ds">${x.past ? '—' : brl(x.saldo)}</b></div>`;
   }).join('');
-  return `<div class="top"><h1>Dia a dia</h1></div>${monthNav()}${summary}
+  if (S.detail) return viewDetalhe();
+  return `<div class="top"><h1>Dia a dia</h1></div>${monthNav()}<button class="btn block" data-a="detail" style="margin-bottom:12px">📋 Detalhar: planilha dia a dia e quanto posso gastar por dia</button>${summary}
     <div class="card dtab"><div class="dhead"><span>Dia</span><span>O que mexe</span><span>Saldo</span></div>${rows}</div>
     <p class="hint">Saldo previsto na conta, começando com ${brl(a.amount)} em ${a.date.slice(8)}/${a.date.slice(5, 7)}. O dia a dia (Uber, mercado etc.) é a estimativa espalhada pelos dias. Vermelho: saldo negativo. Amarelo: abaixo da reserva de segurança. <a href="#" data-a="saldo">Acertar o saldo de hoje</a></p>`;
+}
+
+function viewDetalhe() {
+  const m = S.month, days = simulate()[m], t = today(), a = anchorOf();
+  const cell = (list, cls) => list.length ? list.map(i => `<div class="${cls}">${esc(i.n)} <b>${brl(i.v)}</b></div>`).join('') : '<span class="mut">–</span>';
+  const hoje = days.find(x => x.date === t), amanha = hoje && days.find(x => x.d === hoje.d + 1 && !x.past);
+  const card = hoje && !hoje.past
+    ? `<div class="gcard ${hoje.pode > 0 ? 'ok' : 'bad'}"><small>Hoje (${pad(hoje.d)}/${m.slice(5)}) você pode gastar</small><b>${brl(hoje.pode)}</b><span>${hoje.pode > 0 ? `Diária do mês: ${brl(hoje.diaria)}. Se não gastar nada hoje, amanhã serão ${brl(amanha ? Math.max(0, Math.min(amanha.rest + hoje.extra, Math.max(0, amanha.saldo + hoje.extra))) : 0)}.` : 'O saldo da conta está curto hoje: segure os gastos extras.'}</span></div>` : '';
+  const free = days.filter(x => !x.past).length;
+  const info = `<div class="dsum ${days.diaria > 0 ? 'ok' : 'bad'}"><b>Diária do mês: ${brl(days.diaria)}</b><span>${free ? `Sobra livre de ${brl(days.gross)} ÷ ${free} dias. O que você não gastar num dia soma no seguinte.` : 'Mês já passou.'}</span></div>`;
+  const rows = days.map(x => `<tr class="${x.past ? 'past' : x.status}"><td class="sticky"><b>${pad(x.d)}</b> <small>${WEEK[new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, x.d).getDay()]}</small></td>
+      <td>${x.past ? '<span class="mut">já passou</span>' : cell(x.ins, 'pl')}</td><td>${x.past ? '' : cell(x.outs, 'mi')}</td>
+      <td class="num">${x.past ? '' : x.est ? '−' + brl(x.est) : '–'}</td><td class="num"><b>${x.past ? '—' : brl(x.saldo)}</b></td>
+      <td class="num">${x.past ? '' : brl(x.diaria)}</td><td class="num"><b>${x.past ? '' : brl(x.pode)}</b>${x.past || !x.extra ? '' : `<small> gastei ${brl(x.extra)}</small>`}</td></tr>`).join('');
+  return `<div class="top"><button class="linkbtn" data-a="detail-off">‹ Voltar</button><h1>Detalhe dia a dia</h1></div>${monthNav()}${card}${info}
+    <div class="card dwrap"><table class="dtbl"><thead><tr><th class="sticky">Dia</th><th>Entradas</th><th>Saídas (contas)</th><th>Dia a dia</th><th>Saldo</th><th>Diária</th><th>Pode gastar</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="hint"><b>Dia a dia</b> é a estimativa de Uber, mercado etc. espalhada pelos dias. <b>Saldo</b> é o saldo previsto na conta. <b>Diária</b> é o livre do mês dividido pelos dias. <b>Pode gastar</b> é a diária acumulada (o que não gastou antes soma), limitada ao saldo da conta. Parte de ${brl(a.amount)} em ${a.date.slice(8)}/${a.date.slice(5, 7)}.</p>`;
 }
 function viewTodos() {
   const sim = simulate(), ms = []; for (let m = FIRST; m <= LAST; m = addMonths(m, 1)) ms.push(m);
@@ -315,7 +345,7 @@ document.addEventListener('click', async e => {
   if (el.tagName === 'BUTTON' && el.disabled) return;
   switch (a) {
     case 'close': return closeModal();
-    case 'goto': S.view = id; return render();
+    case 'goto': S.view = id; S.detail = false; return render();
     case 'prev': S.month = addMonths(S.month, -1); return render();
     case 'next': S.month = addMonths(S.month, 1); return render();
     case 'open-month': S.month = id; S.view = 'mes'; return render();
@@ -325,6 +355,8 @@ document.addEventListener('click', async e => {
     case 'quick': return openModal(quickForm());
     case 'reserva': return openModal(`<h2>Reserva de segurança</h2><form data-form="reserva"><label>Quanto guardar em ${monthName(S.month)}</label><input name="amount" inputmode="decimal" value="${String(calc(S.month).reserva).replace('.', ',')}" required autofocus><small>É o que você não pretende gastar. Sai do que sobra antes de mostrar o débito e o crédito.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
     case 'saldo': e.preventDefault(); return openModal(`<h2>Saldo na conta hoje</h2><form data-form="saldo"><label>Quanto tem na conta agora (olhe no banco)</label><input name="amount" inputmode="decimal" value="${String(anchorOf().amount).replace('.', ',')}" required autofocus><small>A previsão dia a dia começa daqui, a partir de amanhã.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
+    case 'detail': S.detail = true; return render();
+    case 'detail-off': S.detail = false; return render();
     case 'limit': return openModal(`<h2>Limite do cartão</h2><form data-form="limit"><label>Limite total</label><input name="amount" inputmode="decimal" value="${String(limite()).replace('.', ',')}" required autofocus><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
     case 'import': return $('#xlsxfile').click();
     case 'logout': await sb.auth.signOut(); S.user = null; S.loaded = false; return render();

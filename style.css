@@ -118,3 +118,19 @@ input[type=radio]{width:auto}
 .hint a{color:var(--brand-d);font-weight:600}
 
 .drow .dm .n{font-size:12.5px;font-weight:600;line-height:1.3}.drow .dm .n.pl{color:var(--inc)}.drow .dm .n.mi{color:var(--exp)}
+
+/* ---- detalhe dia a dia (planilha) ---- */
+.top .linkbtn{display:block;margin-bottom:4px}
+.dwrap{padding:0;overflow-x:auto}
+.dtbl{border-collapse:collapse;min-width:680px;width:100%;font-size:12.5px}
+.dtbl th{position:sticky;top:0;background:var(--bg);text-align:left;font-size:11.5px;color:var(--muted);padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.dtbl td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.dtbl .num{text-align:right;white-space:nowrap}.dtbl th:nth-child(n+4){text-align:right}
+.dtbl .sticky{position:sticky;left:0;background:var(--card);z-index:1;white-space:nowrap;border-right:1px solid var(--line)}
+.dtbl th.sticky{background:var(--bg)}
+.dtbl tr.bad td{background:rgba(214,69,93,.12)}.dtbl tr.bad td.sticky{background:#f8dde2}
+.dtbl tr.warn td{background:rgba(230,154,20,.10)}
+.dtbl tr.past td{opacity:.45}
+.dtbl .pl{color:var(--inc)}.dtbl .mi{color:var(--exp)}.dtbl .pl b,.dtbl .mi b{font-weight:700;white-space:nowrap}
+.dtbl .mut{color:var(--muted)}.dtbl td small{color:var(--muted)}
+@media (prefers-color-scheme:dark){.dtbl tr.bad td.sticky{background:#3a2026}}
