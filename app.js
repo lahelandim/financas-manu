@@ -160,26 +160,30 @@ const uberDay = (m, d) => {
 const uberDays = m => Array.from({ length: dim(m) }, (_, i) => i + 1).filter(d => uberDay(m, d)).length;
 function simulate() {
   const a = anchorOf(); let bal = a.amount; const out = {};
-  // o Uber vai no cartão: cada corrida entra na fatura do dia 11 (fecha dia 4); o dinheiro só sai da conta nesse dia
+  // Uber, mercado e o resto do dia a dia vão no cartão: cada gasto entra na fatura do dia 11 (fecha dia 4); o dinheiro só sai da conta nesse dia
   const dueAmt = {};
   const addDue = (iso, v) => { const m0 = iso.slice(0, 7), mm = Number(iso.slice(8)) <= CARTAO_FECHA ? m0 : addMonths(m0, 1); dueAmt[mm] = (dueAmt[mm] || 0) + v; };
   for (let m = FIRST; m <= LAST; m = addMonths(m, 1)) {
-    const c = calc(m), uRest = Math.max(0, c.est.Uber.eff - c.est.Uber.spent), nW = Array.from({ length: dim(m) }, (_, i) => i + 1).filter(d => `${m}-${pad(d)}` > a.date && uberDay(m, d)).length, rate = nW ? uRest / nW : 0;
-    for (let d = 1; d <= dim(m); d++) if (`${m}-${pad(d)}` > a.date && uberDay(m, d)) addDue(`${m}-${pad(d)}`, rate);
-    rowsOf(m).filter(r => isGasto(r) && norm(gastoCat(r)) === 'uber' && r.date > a.date).forEach(r => addDue(r.date, Number(r.amount)));
+    const c = calc(m);
+    EST_CATS.forEach(k => {
+      const rest = Math.max(0, c.est[k].eff - c.est[k].spent), ok = d => `${m}-${pad(d)}` > a.date && (k === 'Uber' ? uberDay(m, d) : true);
+      const nDias = k === 'Uber' ? Array.from({ length: dim(m) }, (_, i) => i + 1).filter(ok).length : dim(m);   // Uber: dias úteis que faltam; o resto: o mês inteiro
+      const rate = nDias ? rest / nDias : 0;
+      for (let d = 1; d <= dim(m); d++) if (ok(d)) addDue(`${m}-${pad(d)}`, rate);
+    });
+    rowsOf(m).filter(r => isGasto(r) && EST_CATS.some(k => norm(k) === norm(gastoCat(r))) && r.date > a.date).forEach(r => addDue(r.date, Number(r.amount)));
   }
   for (let m = FIRST; m <= LAST; m = addMonths(m, 1)) {
     const n = dim(m), c = calc(m), flows = Array.from({ length: n + 1 }, () => ({ ins: [], outs: [], inV: 0, outV: 0 }));
     const all = rowsOf(m), estLines = new Set(EST_CATS.map(k => c.est[k].line).filter(Boolean));
     all.forEach(r => {
-      if (estLines.has(r) || (isGasto(r) && norm(gastoCat(r)) === 'uber')) return;
+      if (estLines.has(r) || (isGasto(r) && EST_CATS.some(k => norm(k) === norm(gastoCat(r))))) return;   // vão no cartão
       const d = dayOf(r), f = flows[d], inc = r.type === 'income';
       const v = inc && /^separado em /i.test(r.description) ? prevAuto(m, r) : Number(r.amount);
       if (inc) { f.inV += v; f.ins.push({ n: r.description, v }); } else { f.outV += v; f.outs.push({ n: isGasto(r) ? r.description.slice(7) : r.description, v }); }
     });
-    if (dueAmt[m]) { const f = flows[Math.min(CARTAO_VENCE, n)]; f.outV += dueAmt[m]; f.outs.push({ n: 'Uber no cartão (fatura)', v: dueAmt[m] }); }
-    const rest = k => Math.max(0, c.est[k].eff - c.est[k].spent), outrosRest = sum(EST_CATS.filter(k => k !== 'Uber'), rest);
-    const estOf = () => outrosRest / n;   // mercado e o resto, espalhados por todos os dias
+    if (dueAmt[m]) { const f = flows[Math.min(CARTAO_VENCE, n)]; f.outV += dueAmt[m]; f.outs.push({ n: 'Uber e mercado no cartão (fatura)', v: dueAmt[m] }); }
+    const estOf = () => 0;   // nada do dia a dia sai da conta no dia: tudo vai para a fatura do cartão
     const days = [], reserva = c.reserva;
     for (let d = 1; d <= n; d++) {
       const date = `${m}-${pad(d)}`, f = flows[d], past = date <= a.date;
