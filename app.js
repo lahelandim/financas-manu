@@ -35,7 +35,8 @@ const ACCT_NAME = 'Planilha da Manu', CAT_NAME = 'Planilha (app novo)';
 const S = { user: null, acct: null, cat: null, rows: [], month: null, view: 'hoje', authErr: '', loaded: false };
 const FIRST = '2026-12', LAST = '2027-12';
 const isSpecial = r => r.description.startsWith('__');
-const isGasto = r => r.description.startsWith('Gasto: ');
+const isGasto = r => r.description.startsWith('Gasto: ') || r.description.startsWith('Saldo: ');   // os dois prefixos têm 7 letras
+const isCashGasto = r => r.description.startsWith('Saldo: ');          // saiu da conta (Pix/débito); o outro vai no cartão
 const gastoCat = r => r.description.slice(7).split(' · ')[0];
 const rowsOf = m => S.rows.filter(r => r.date.slice(0, 7) === m && !isSpecial(r));
 const limite = () => { const r = S.rows.find(x => x.description === '__limite'); return r ? Number(r.amount) : 9000; };
@@ -160,7 +161,7 @@ const uberDay = (m, d) => {
 // mercado: ela faz a compra do mês de uma vez, no primeiro sábado depois de receber (dia 5): R$ 300 no vale e o resto no crédito
 const mercadoDia = m => { for (let d = 6; d <= dim(m); d++) if (new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, d).getDay() === 6) return d; return 0; };
 const uberDays = m => Array.from({ length: dim(m) }, (_, i) => i + 1).filter(d => uberDay(m, d)).length;
-function simulate() {
+function simulate(opts = {}) {
   const a = anchorOf(); let bal = a.amount; const out = {};
   // Uber, mercado e o resto do dia a dia vão no cartão: cada gasto entra na fatura do dia 11 (fecha dia 4); o dinheiro só sai da conta nesse dia
   const dueAmt = {};
@@ -175,18 +176,19 @@ function simulate() {
       const rate = nDias ? rest / nDias : 0;
       for (let d = 1; d <= dim(m); d++) if (ok(d)) addDue(`${m}-${pad(d)}`, rate);
     });
-    rowsOf(m).filter(r => isGasto(r) && EST_CATS.some(k => norm(k) === norm(gastoCat(r))) && r.date > a.date).forEach(r => addDue(r.date, Number(r.amount)));
+    rowsOf(m).filter(r => isGasto(r) && !isCashGasto(r) && r.date >= a.date).forEach(r => addDue(r.date, Number(r.amount)));   // compra de hoje no cartão ainda não está paga
   }
+  Object.entries(opts.extraDue || {}).forEach(([mm, v]) => { dueAmt[mm] = (dueAmt[mm] || 0) + v; });   // simulação: compra extra no cartão
   for (let m = FIRST; m <= LAST; m = addMonths(m, 1)) {
     const n = dim(m), c = calc(m), flows = Array.from({ length: n + 1 }, () => ({ ins: [], outs: [], inV: 0, outV: 0 }));
     const all = rowsOf(m), estLines = new Set(EST_CATS.map(k => c.est[k].line).filter(Boolean));
     all.forEach(r => {
-      if (estLines.has(r) || (isGasto(r) && EST_CATS.some(k => norm(k) === norm(gastoCat(r))))) return;   // vão no cartão
+      if (estLines.has(r) || (isGasto(r) && !isCashGasto(r))) return;   // o que vai no cartão entra na fatura
       const d = dayOf(r), f = flows[d], inc = r.type === 'income';
       const v = inc && /^separado em /i.test(r.description) ? prevAuto(m, r) : Number(r.amount);
       if (inc) { f.inV += v; f.ins.push({ n: r.description, v }); } else { f.outV += v; f.outs.push({ n: isGasto(r) ? r.description.slice(7) : r.description, v }); }
     });
-    if (dueAmt[m]) { const f = flows[Math.min(CARTAO_VENCE, n)]; f.outV += dueAmt[m]; f.outs.push({ n: 'Uber e mercado no cartão (fatura)', v: dueAmt[m] }); }
+    if (dueAmt[m]) { const f = flows[Math.min(CARTAO_VENCE, n)]; f.outV += dueAmt[m]; f.outs.push({ n: 'Compras no cartão (Uber, mercado e outras)', v: dueAmt[m] }); }
     const estOf = () => 0;   // nada do dia a dia sai da conta no dia: tudo vai para a fatura do cartão
     const days = [], reserva = c.reserva;
     for (let d = 1; d <= n; d++) {
@@ -243,6 +245,28 @@ function saldoChart(days, t) {
     <polyline points="${line}" fill="none" stroke="var(--brand)" stroke-width="2.2" stroke-linejoin="round"/>${ti >= 0 ? `<circle cx="${sx(ti)}" cy="${sy(pts[ti].saldo)}" r="4" fill="var(--brand)"/>` : ''}</svg>`;
 }
 function dayLabelFull(x) { return `${pad(x.d)}/${x.date.slice(5, 7)} (${WEEK[new Date(Number(x.date.slice(0, 4)), Number(x.date.slice(5, 7)) - 1, x.d).getDay()]})`; }
+
+/* ---------- quanto posso gastar no cartão: olha a fatura de cada mês e a folga que ela quer manter ---------- */
+const FOLGA_DEFAULT = 500;
+const folgaOf = () => { const r = S.rows.find(x => x.description === '__folga'); return r ? Number(r.amount) : FOLGA_DEFAULT; };
+const invMonthOf = iso => (Number(iso.slice(8)) <= CARTAO_FECHA ? iso.slice(0, 7) : addMonths(iso.slice(0, 7), 1));
+function creditoInfo(h) {
+  const t = h.t, folga = folgaOf(), baseSim = h.sim;
+  const um = (m, quando) => {
+    if (m < FIRST || m > LAST) return null;
+    const c = calc(m);
+    // compras no cartão já anotadas: contam na fatura em que caem, não no mês em que foram feitas
+    const cartao = S.rows.filter(r => isGasto(r) && !isCashGasto(r));
+    const ajuste = sum(cartao.filter(r => invMonthOf(r.date) === m && r.date.slice(0, 7) !== m), r => r.amount) - sum(cartao.filter(r => invMonthOf(r.date) !== m && r.date.slice(0, 7) === m), r => r.amount);
+    const sobraFat = c.sobra - ajuste, piso = Math.max(folga, c.reserva), pode = Math.max(0, Math.floor((sobraFat - piso) / 10) * 10);
+    // com essa compra, algum dia a conta fica negativa só por causa dela?
+    const sim2 = simulate({ extraDue: { [m]: pode } }), novos = [];
+    Object.keys(sim2).sort().forEach(k => { if (k >= m) sim2[k].forEach((x, i) => { if (!x.past && x.saldo < 0 && baseSim[k][i].saldo >= 0) novos.push(x); }); });
+    return { m, quando, c, sobraFat, piso, pode, fim: sobraFat - pode, vence: `${CARTAO_VENCE}/${m.slice(5)}`, novos };
+  };
+  const mA = invMonthOf(t);
+  return { folga, hoje: um(mA, `até ${CARTAO_FECHA}/${addMonths(mA, mA === t.slice(0, 7) ? 0 : 0).slice(5)}`), depois: um(addMonths(mA, 1), 'depois do fechamento') };
+}
 function viewHoje() {
   const h = hojeInfo(), f = faixa(h.saldoHoje), sel = S.diaX || addDaysISO(h.t, 7);
   const alert = h.prox30.saldo < 0 && h.prox30.saldo !== Infinity
@@ -255,13 +279,27 @@ function viewHoje() {
     <div class="gcard ${f}"><small>Na conta hoje (Nubank)</small><b>${brl(h.saldoHoje)}</b><span>${faixaTxt[f]}${h.t <= a.date ? ` · saldo de ${fmtDM(a.date)}` : ' · saldo previsto para hoje'} · fim do mês: ${brl(h.fimMes)}</span></div>
     <div class="card res"><div class="rrow"><span>🔒 Bradesco <small>(reserva, não mexer)</small></span><b>${brl(bradescoOf())}</b></div></div>
     ${alert}
+    ${creditoCard(h)}
     <div class="duo"><div class="big"><small>Pode gastar por dia</small><b class="${h.podeDia > 0 ? 'inc' : 'exp'}">${brl(h.podeDia)}</b></div>
       <div class="big"><small>Menor saldo no mês</small><b class="${h.minMes.saldo < 0 ? 'exp' : ''}">${h.minMes.saldo === Infinity ? '–' : brl(h.minMes.saldo)}</b></div></div>
     <p class="hint" style="margin-top:-6px">"Pode gastar por dia" é o que dá para gastar a mais, por dia, até o fim do mês sem a conta ficar negativa. O Uber e o mercado já estão contados.</p>
     <div class="lsec"><h3>Quanto vou ter no dia…</h3>
       <div style="padding:6px 0 14px"><input type="date" id="diaX" value="${sel}" min="${h.a.date}" max="${LAST}-31"></div><div id="diaXout">${diaXHtml(h, sel)}</div></div>
     <div class="card"><h3>Saldo previsto nos próximos 30 dias</h3>${saldoChart([{ date: h.t, saldo: h.saldoHoje, past: false }, ...h.futuros.filter(x => x.date <= addDaysISO(h.t, 30))], h.t)}<small>Abaixo da linha cinza, a conta fica no vermelho.</small></div>
-    <div class="lsec"><h3>Próximos 10 dias</h3>${proxHtml}</div>`;
+    <div class="lsec"><h3>Próximos 10 dias</h3>${proxHtml}</div>
+    ${ultimosGastos()}`;
+}
+function ultimosGastos() {
+  const l = S.rows.filter(isGasto).sort((a, b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id))).slice(0, 6);
+  if (!l.length) return '';
+  return `<div class="lsec"><h3>Últimos gastos que anotei</h3>${l.map(g => `<div class="lrow" data-a="edit" data-id="${g.id}"><div class="ld"><b>${esc(g.description.slice(7))}</b><small>${fmtDM(g.date)} · ${isCashGasto(g) ? '🏦 saiu do saldo' : '💳 no cartão'}</small></div><span class="lv">${brl(g.amount)}</span></div>`).join('')}</div>`;
+}
+function creditoCard(h) {
+  const ci = creditoInfo(h), linha = (x, titulo) => !x ? '' : `<div class="gline2"><div><b>${titulo}</b><small>fatura de ${monthName(x.m).split(' de ')[0].toLowerCase()} (vence ${x.vence})</small></div><span class="gv ${x.pode > 0 ? '' : 'zero'}">${brl(x.pode)}</span></div>
+    <small class="gnote">${x.pode > 0 ? `Se gastar tudo isso, ${monthName(x.m).split(' de ')[0].toLowerCase()} termina com ${brl(x.fim)} de sobra.` : `Sem espaço: a sobra de ${monthName(x.m).split(' de ')[0].toLowerCase()} é ${brl(x.sobraFat)} e você quer manter ${brl(x.piso)}.`}${x.novos.length ? ` ⚠️ Mas a conta ficaria negativa a partir do dia ${fmtDM(x.novos[0].date)} por causa dessa compra.` : ''}</small>`;
+  return `<div class="card credit"><h3>💳 Quanto posso gastar no cartão de crédito</h3>
+    ${linha(ci.hoje, 'Hoje, até o fechamento (dia 4)')}${linha(ci.depois, 'Se comprar depois do dia 4')}
+    <div class="soft" style="margin:10px 0 0"><span>Folga que quero manter por mês</span><b>${brl(ci.folga)}</b></div><button class="linkbtn" data-a="folga">Mudar a folga</button></div>`;
 }
 function diaXHtml(h, iso) {
   const m = ym(iso), x = (h.sim[m] || []).find(d => d.date === iso);
@@ -316,6 +354,7 @@ function viewTodos() {
 function viewMais() {
   return `<div class="top"><h1>Mais</h1></div>
     <div class="card"><div class="menuitem" data-a="saldo"><div><b>Saldo na conta hoje</b><small>${brl(anchorOf().amount)} em ${anchorOf().date.slice(8)}/${anchorOf().date.slice(5, 7)} · acerte quando olhar o banco</small></div>›</div>
+      <div class="menuitem" data-a="folga"><div><b>Folga que quero manter por mês</b><small>${brl(folgaOf())} · o app só deixa gastar no cartão o que passar disso</small></div>›</div>
       <div class="menuitem" data-a="limit"><div><b>Limite do cartão</b><small>${brl(limite())}</small></div>›</div>
       <div class="menuitem" data-a="import"><div><b>Importar da planilha (Excel)</b><small>Atualiza entradas, saídas e reservas dos meses que estiverem na planilha</small></div>›</div></div>
     <input type="file" id="xlsxfile" accept=".xlsx,.xls" hidden>
@@ -349,11 +388,13 @@ function lineForm(r, type) {
 }
 const QCATS = [['Uber', '🚕'], ['Mercado', '🛒'], ['Roupas e calçados', '👟'], ['Coisas de casa', '🛋️'], ['Remédios e consultas', '💊'], ['Outro', '📦']];
 function quickForm() {
-  let last = ''; try { last = localStorage.getItem('qcat') || ''; } catch { }
+  let last = '', pay = 'cartao'; try { last = localStorage.getItem('qcat') || ''; pay = localStorage.getItem('qpay') || 'cartao'; } catch { }
   return `<h2>Anotar gasto</h2><form data-form="quick">
     <input class="bigamt" name="amount" inputmode="decimal" placeholder="R$ 0,00" required autofocus autocomplete="off">
+    <div class="qacc"><label class="qc"><input type="radio" name="pay" value="cartao" ${pay === 'cartao' ? 'checked' : ''}><span>💳<b>No cartão de crédito</b></span></label><label class="qc"><input type="radio" name="pay" value="saldo" ${pay === 'saldo' ? 'checked' : ''}><span>🏦<b>Do saldo (Pix, débito)</b></span></label></div>
     <div class="qgrid">${QCATS.map(([n, i], k) => `<label class="qc"><input type="radio" name="cat" value="${n}" ${(last ? last === n : k === 0) ? 'checked' : ''}><span>${i}<b>${n}</b></span></label>`).join('')}</div>
-    <input name="note" placeholder="Anotação (opcional)" autocomplete="off">
+    <input name="note" placeholder="Anotação (ex.: Pix para o João)" autocomplete="off">
+    <small>No cartão: entra na fatura. Do saldo: desconta do saldo da conta agora.</small>
     <div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar gasto</button></div></form>`;
 }
 
@@ -380,10 +421,16 @@ async function submitForm(form) {
   }
   if (kind === 'quick') {
     const v = parseMoney(f.amount); if (!(v > 0)) return toast('Informe o valor');
-    try { localStorage.setItem('qcat', f.cat); } catch { }
+    const pay = f.pay === 'saldo' ? 'saldo' : 'cartao', cat = f.cat || 'Outro';
+    try { localStorage.setItem('qcat', cat); localStorage.setItem('qpay', pay); } catch { }
     const d = today(), mm = ym(d) >= FIRST && ym(d) <= LAST ? ym(d) : S.month;
-    const desc = `Gasto: ${f.cat}${f.note?.trim() ? ' · ' + f.note.trim() : ''}`;
-    return run(chk(sb.from('transactions').insert(newRow(mm, 'expense', desc, v, ym(d) === mm ? d : `${mm}-01`))), 'Gasto anotado ✓');
+    const desc = `${pay === 'saldo' ? 'Saldo' : 'Gasto'}: ${cat}${f.note?.trim() ? ' · ' + f.note.trim() : ''}`;
+    return run((async () => {
+      let novoSaldo = null;
+      if (pay === 'saldo') novoSaldo = round2(hojeInfo().saldoHoje - v);   // desconta já do saldo da conta
+      await chk(sb.from('transactions').insert(newRow(mm, 'expense', desc, v, ym(d) === mm ? d : `${mm}-01`)));
+      if (novoSaldo !== null) { const r = S.rows.find(x => x.description === '__saldo'); await chk(r ? sb.from('transactions').update({ amount: novoSaldo, date: d }).eq('id', r.id) : sb.from('transactions').insert(newRow('2000-01', 'expense', '__saldo', novoSaldo, d))); }
+    })(), pay === 'saldo' ? 'Gasto anotado e descontado do saldo ✓' : 'Gasto anotado no cartão ✓');
   }
   if (kind === 'saldo') {
     const v = parseMoney(f.amount), r = S.rows.find(x => x.description === '__saldo'), d = today(), vb = parseMoney(f.bradesco), rb = S.rows.find(x => x.description === '__bradesco');
@@ -395,6 +442,10 @@ async function submitForm(form) {
   if (kind === 'reserva') {
     const v = parseMoney(f.amount), rr = reservaRow(S.month);
     return run(chk(rr ? sb.from('transactions').update({ amount: round2(v) }).eq('id', rr.id) : sb.from('transactions').insert(newRow(S.month, 'expense', '__reserva', v))), 'Reserva atualizada');
+  }
+  if (kind === 'folga') {
+    const v = parseMoney(f.amount), r = S.rows.find(x => x.description === '__folga');
+    return run(chk(r ? sb.from('transactions').update({ amount: round2(v) }).eq('id', r.id) : sb.from('transactions').insert(newRow('2000-01', 'expense', '__folga', v, '2000-01-01'))), 'Folga atualizada');
   }
   if (kind === 'limit') {
     const v = parseMoney(f.amount), r = S.rows.find(x => x.description === '__limite');
@@ -459,6 +510,7 @@ document.addEventListener('click', async e => {
     case 'saldo': e.preventDefault(); return openModal(`<h2>Saldo na conta hoje</h2><form data-form="saldo"><label>Nubank (conta): quanto tem agora (olhe no banco)</label><input name="amount" inputmode="decimal" value="${String(anchorOf().amount).replace('.', ',')}" required autofocus><label>Bradesco (reserva)</label><input name="bradesco" inputmode="decimal" value="${String(bradescoOf()).replace('.', ',')}"><small>A previsão dia a dia começa do saldo do Nubank, a partir de amanhã. Acerte sempre que olhar o banco.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
     case 'detail': S.detail = true; return render();
     case 'detail-off': S.detail = false; return render();
+    case 'folga': e.preventDefault(); return openModal(`<h2>Folga por mês</h2><form data-form="folga"><label>Quanto quer deixar de sobra em cada mês (R$)</label><input name="amount" inputmode="decimal" value="${String(folgaOf()).replace('.', ',')}" required autofocus><small>É o "colchão" que você não quer gastar. O app mostra quanto dá para gastar no cartão sem passar dele.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
     case 'limit': return openModal(`<h2>Limite do cartão</h2><form data-form="limit"><label>Limite total</label><input name="amount" inputmode="decimal" value="${String(limite()).replace('.', ',')}" required autofocus><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
     case 'import': return $('#xlsxfile').click();
     case 'logout': await sb.auth.signOut(); S.user = null; S.loaded = false; return render();
