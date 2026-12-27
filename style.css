@@ -166,3 +166,5 @@ select{width:100%;border:1px solid var(--line);background:var(--bg);border-radiu
 
 .drow .dm .it.sub{font-weight:500;font-size:11.5px;color:var(--muted);padding:0 0 0 10px}.drow .dm .it.sub b{font-weight:600}
 .dtbl .sub{font-size:11px;color:var(--muted);padding-left:8px}
+
+.drow .dm .it.sub[data-a],.dtbl .sub[data-a]{cursor:pointer;text-decoration:underline dotted}

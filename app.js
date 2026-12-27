@@ -166,20 +166,20 @@ function simulate(opts = {}) {
   // Uber, mercado e o resto do dia a dia vão no cartão: cada gasto entra na fatura do dia 11 (fecha dia 4); o dinheiro só sai da conta nesse dia
   const dueAmt = {};
   const dueDet = {};
-  const addDue = (iso, v, label) => { const m0 = iso.slice(0, 7), mm = Number(iso.slice(8)) <= CARTAO_FECHA ? m0 : addMonths(m0, 1); dueAmt[mm] = (dueAmt[mm] || 0) + v; const d = dueDet[mm] || (dueDet[mm] = {}); d[label] = (d[label] || 0) + v; };
+  const addDue = (iso, v, label, id) => { const m0 = iso.slice(0, 7), mm = Number(iso.slice(8)) <= CARTAO_FECHA ? m0 : addMonths(m0, 1); dueAmt[mm] = (dueAmt[mm] || 0) + v; const d = dueDet[mm] || (dueDet[mm] = []), x = d.find(y => y.n === label && y.id === id); if (x) x.v += v; else d.push({ n: label, v, id }); };
   for (let m = FIRST; m <= LAST; m = addMonths(m, 1)) {
     const c = calc(m);
     EST_CATS.forEach(k => {
       const rest = Math.max(0, c.est[k].eff - c.est[k].spent);
-      if (k === 'Mercado') { const dia = mercadoDia(m), iso = `${m}-${pad(dia)}`; if (dia && iso > a.date) addDue(iso, rest, 'Mercado (compra do mês)'); return; }   // uma compra só, num sábado
+      if (k === 'Mercado') { const dia = mercadoDia(m), iso = `${m}-${pad(dia)}`; if (dia && iso > a.date) addDue(iso, rest, 'Mercado (compra do mês)', c.est[k].line?.id); return; }   // uma compra só, num sábado
       const ok = d => `${m}-${pad(d)}` > a.date && (k === 'Uber' ? uberDay(m, d) : true);
       const nDias = k === 'Uber' ? Array.from({ length: dim(m) }, (_, i) => i + 1).filter(ok).length : dim(m);   // Uber: dias úteis que faltam; o resto: o mês inteiro
       const rate = nDias ? rest / nDias : 0;
-      for (let d = 1; d <= dim(m); d++) if (ok(d)) addDue(`${m}-${pad(d)}`, rate, k === 'Uber' ? 'Uber (dias úteis)' : `${k} (estimativa)`);
+      for (let d = 1; d <= dim(m); d++) if (ok(d)) addDue(`${m}-${pad(d)}`, rate, k === 'Uber' ? 'Uber (dias úteis)' : `${k} (estimativa)`, c.est[k].line?.id);
     });
-    rowsOf(m).filter(r => isGasto(r) && !isCashGasto(r) && r.date >= a.date).forEach(r => addDue(r.date, Number(r.amount), `Gasto anotado: ${r.description.slice(7)} (${fmtDM(r.date)})`));   // compra de hoje no cartão ainda não está paga
+    rowsOf(m).filter(r => isGasto(r) && !isCashGasto(r) && r.date >= a.date).forEach(r => addDue(r.date, Number(r.amount), `${r.description.slice(7)} (${fmtDM(r.date)}) · gasto anotado`, r.id));   // compra de hoje no cartão ainda não está paga
   }
-  Object.entries(opts.extraDue || {}).forEach(([mm, v]) => { dueAmt[mm] = (dueAmt[mm] || 0) + v; (dueDet[mm] || (dueDet[mm] = {}))['Compra simulada'] = v; });   // simulação: compra extra no cartão
+  Object.entries(opts.extraDue || {}).forEach(([mm, v]) => { dueAmt[mm] = (dueAmt[mm] || 0) + v; (dueDet[mm] || (dueDet[mm] = [])).push({ n: 'Compra simulada', v }); });   // simulação: compra extra no cartão
   for (let m = FIRST; m <= LAST; m = addMonths(m, 1)) {
     const n = dim(m), c = calc(m), flows = Array.from({ length: n + 1 }, () => ({ ins: [], outs: [], inV: 0, outV: 0 }));
     const all = rowsOf(m), estLines = new Set(EST_CATS.map(k => c.est[k].line).filter(Boolean));
@@ -190,9 +190,9 @@ function simulate(opts = {}) {
       if (inc) { f.inV += v; f.ins.push({ n: r.description, v, id: r.id }); } else { f.outV += v; f.outs.push({ n: isGasto(r) ? r.description.slice(7) : r.description, v, id: r.id }); }
     });
     if (dueAmt[m]) {   // as compras novas somam na própria fatura do dia 11
-      const f = flows[Math.min(CARTAO_VENCE, n)], det = Object.entries(dueDet[m] || {}).filter(([, v]) => v > 0.004).map(([nn, v]) => ({ n: nn, v })), fat = f.outs.find(o => /^fatura do cartão/i.test(o.n));
+      const f = flows[Math.min(CARTAO_VENCE, n)], det = (dueDet[m] || []).filter(x => x.v > 0.004), fat = f.outs.find(o => /^fatura do cartão/i.test(o.n));
       f.outV += dueAmt[m];
-      if (fat) { det.unshift({ n: 'Já lançado na fatura', v: fat.v }); fat.v += dueAmt[m]; fat.sub = det; } else f.outs.push({ n: 'Fatura do cartão (compras novas)', v: dueAmt[m], sub: det });
+      if (fat) { det.unshift({ n: 'Já lançado na fatura', v: fat.v, id: fat.id }); fat.v += dueAmt[m]; fat.sub = det; } else f.outs.push({ n: 'Fatura do cartão (compras novas)', v: dueAmt[m], sub: det });
     }
     const estOf = () => 0;   // nada do dia a dia sai da conta no dia: tudo vai para a fatura do cartão
     const days = [], reserva = c.reserva;
@@ -321,7 +321,7 @@ function viewDias() {
     : `<div class="dsum ok"><b>🟢 Nenhum dia no vermelho</b><span>${days.every(x => x.past) ? 'Mês já passou.' : 'O saldo da conta fica positivo o mês todo.'}</span></div>`;
   const rows = days.map(x => {
     // cada conta numa linha, com o nome e o valor dela
-    const items = [...x.ins.map(t => `<div class="it pl" ${t.id ? `data-a="edit" data-id="${t.id}"` : ''}><span>+ ${esc(t.n)}</span><b>${brl(t.v)}</b></div>`), ...x.outs.map(t => `<div class="it mi" ${t.id ? `data-a="edit" data-id="${t.id}"` : ''}><span>− ${esc(t.n)}</span><b>${brl(t.v)}</b></div>${(t.sub || []).map(q => `<div class="it sub"><span>↳ ${esc(q.n)}</span><b>${brl(q.v)}</b></div>`).join('')}`)].join('');
+    const items = [...x.ins.map(t => `<div class="it pl" ${t.id ? `data-a="edit" data-id="${t.id}"` : ''}><span>+ ${esc(t.n)}</span><b>${brl(t.v)}</b></div>`), ...x.outs.map(t => `<div class="it mi" ${t.id ? `data-a="edit" data-id="${t.id}"` : ''}><span>− ${esc(t.n)}</span><b>${brl(t.v)}</b></div>${(t.sub || []).map(q => `<div class="it sub" ${q.id ? `data-a="edit" data-id="${q.id}"` : ''}><span>↳ ${esc(q.n)}</span><b>${brl(q.v)}</b></div>`).join('')}`)].join('');
     const dow = WEEK[new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, x.d).getDay()];
     return `<div class="drow ${lvl(x)} ${x.past ? 'past' : ''}"><div class="dd" data-a="add-dia" data-id="${x.date}"><b>${pad(x.d)}</b><small>${dow}</small><small class="plus">＋</small></div>
       <div class="dm">${x.past ? '<small>já passou</small>' : items || '<small>sem movimento</small>'}</div>
@@ -335,7 +335,7 @@ function viewDias() {
 
 function viewDetalhe() {
   const m = S.month, days = simulate()[m], t = today(), a = anchorOf();
-  const cell = (list, cls) => list.length ? list.map(i => `<div class="${cls}" ${i.id ? `data-a="edit" data-id="${i.id}"` : ''}>${esc(i.n)} <b>${brl(i.v)}</b></div>${(i.sub || []).map(q => `<div class="sub">↳ ${esc(q.n)} <b>${brl(q.v)}</b></div>`).join('')}`).join('') : '<span class="mut">–</span>';
+  const cell = (list, cls) => list.length ? list.map(i => `<div class="${cls}" ${i.id ? `data-a="edit" data-id="${i.id}"` : ''}>${esc(i.n)} <b>${brl(i.v)}</b></div>${(i.sub || []).map(q => `<div class="sub" ${q.id ? `data-a="edit" data-id="${q.id}"` : ''}>↳ ${esc(q.n)} <b>${brl(q.v)}</b></div>`).join('')}`).join('') : '<span class="mut">–</span>';
   const hoje = days.find(x => x.date === t), amanha = hoje && days.find(x => x.d === hoje.d + 1 && !x.past);
   const card = hoje && !hoje.past
     ? `<div class="gcard ${hoje.pode > 0 ? 'ok' : 'bad'}"><small>Hoje (${pad(hoje.d)}/${m.slice(5)}) você pode gastar</small><b>${brl(hoje.pode)}</b><span>${hoje.pode > 0 ? `Diária do mês: ${brl(hoje.diaria)}. Se não gastar nada hoje, amanhã serão ${brl(amanha ? Math.max(0, Math.min(amanha.rest + hoje.extra, Math.max(0, amanha.saldo + hoje.extra))) : 0)}.` : 'O saldo da conta está curto hoje: segure os gastos extras.'}</span></div>` : '';
