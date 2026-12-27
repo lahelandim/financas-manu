@@ -36,6 +36,9 @@ const S = { user: null, acct: null, cat: null, rows: [], month: null, view: 'hoj
 const FIRST = '2026-12', LAST = '2027-12';
 const isSpecial = r => r.description.startsWith('__');
 const isGasto = r => r.description.startsWith('Gasto: ') || r.description.startsWith('Saldo: ');   // os dois prefixos têm 7 letras
+const isCofre = r => r.description.startsWith('Cofre: ');
+const cofreNome = r => r.description.slice(7).split(' · ')[0];
+const cofreTipo = r => (/ · retirar/.test(r.description) ? 'retirar' : 'guardar');
 const isCashGasto = r => r.description.startsWith('Saldo: ');          // saiu da conta (Pix/débito); o outro vai no cartão
 const gastoCat = r => r.description.slice(7).split(' · ')[0];
 const rowsOf = m => S.rows.filter(r => r.date.slice(0, 7) === m && !isSpecial(r));
@@ -95,7 +98,7 @@ function monthNav() {
 }
 function lineRow(r, v, opts = {}) {
   const sub = opts.sub ? `<small>${opts.sub}</small>` : '';
-  return `<div class="lrow ${opts.est ? 'est' : ''}" data-a="edit" data-id="${r.id}"><div class="ld"><b>${esc(r.description)}</b>${sub}</div><span class="lv ${r.type === 'income' ? 'inc' : ''}">${brl(v)}</span></div>`;
+  return `<div class="lrow ${opts.est ? 'est' : ''}" data-a="edit" data-id="${r.id}"><div class="ld"><b>${esc(isCofre(r) ? `🔒 Cofre ${cofreNome(r)}: ${cofreTipo(r)}` : r.description)}</b>${isCofre(r) ? '<small>dinheiro guardado, não é gasto</small>' : sub}</div><span class="lv ${r.type === 'income' ? 'inc' : ''}">${brl(v)}</span></div>`;
 }
 function viewMes() {
   const c = calc(S.month);
@@ -145,7 +148,7 @@ const DAY_RULES = [[/^salario/, 5], [/^ferias|^10 dias de ferias/, 9], [/^adiant
 const dim = m => new Date(Number(m.slice(0, 4)), Number(m.slice(5)), 0).getDate();
 function dayOf(r) {
   const d = Number(r.date.slice(8));
-  if (isGasto(r) || d !== 1) return Math.min(d, dim(r.date.slice(0, 7)));
+  if (isGasto(r) || isCofre(r) || d !== 1) return Math.min(d, dim(r.date.slice(0, 7)));
   const t = norm(r.description);
   for (const [re, day] of DAY_RULES) if (re.test(t)) { const mm = r.date.slice(0, 7); return Math.min(day === U5 ? quintoUtil(mm) : day, dim(mm)); }
   return 10;
@@ -188,6 +191,7 @@ function simulate(opts = {}) {
       const d = dayOf(r), f = flows[d], inc = r.type === 'income';
       const v = inc && /^separado em /i.test(r.description) ? prevAuto(m, r) : Number(r.amount);
       if (inc) { f.inV += v; f.ins.push({ n: r.description, v, id: r.id }); } else { f.outV += v; f.outs.push({ n: isGasto(r) ? r.description.slice(7) : r.description, v, id: r.id }); }
+      if (isCofre(r)) { const it = (inc ? f.ins : f.outs).slice(-1)[0]; if (it) it.n = `🔒 Cofre ${cofreNome(r)} (${cofreTipo(r)})`; }
     });
     if (dueAmt[m]) {   // as compras novas somam na própria fatura do dia 11
       const f = flows[Math.min(CARTAO_VENCE, n)], det = (dueDet[m] || []).filter(x => x.v > 0.004), fat = f.outs.find(o => /^fatura do cartão/i.test(o.n));
@@ -283,7 +287,9 @@ function viewHoje() {
   return `<div class="top"><h1>Olá, Manu</h1></div>
     <div class="gcard ${f}"><small>Na conta hoje (Nubank)</small><b>${brl(h.saldoHoje)}</b><span>${faixaTxt[f]}${h.t <= a.date ? ` · saldo de ${fmtDM(a.date)}` : ' · saldo previsto para hoje'} · fim do mês: ${brl(h.fimMes)}</span></div>
     <div class="card res"><div class="rrow"><span>🔒 Bradesco <small>(reserva, não mexer)</small></span><b>${brl(bradescoOf())}</b></div></div>
+    <button class="bigadd" data-a="quick">➕ Anotar gasto</button>
     ${alert}
+    <div class="card"><h3>☀️ Resumo do dia</h3><p class="brief">${textoBomDia(h, creditoInfo(h)).map(esc).join('<br>')}</p></div>
     ${creditoCard(h)}
     <div class="duo"><div class="big"><small>Pode gastar por dia</small><b class="${h.podeDia > 0 ? 'inc' : 'exp'}">${brl(h.podeDia)}</b></div>
       <div class="big"><small>Menor saldo no mês</small><b class="${h.minMes.saldo < 0 ? 'exp' : ''}">${h.minMes.saldo === Infinity ? '–' : brl(h.minMes.saldo)}</b></div></div>
@@ -299,6 +305,22 @@ function ultimosGastos() {
   if (!l.length) return '';
   return `<div class="lsec"><h3>Últimos gastos que anotei</h3>${l.map(g => `<div class="lrow" data-a="edit" data-id="${g.id}"><div class="ld"><b>${esc(g.description.slice(7))}</b><small>${fmtDM(g.date)} · ${isCashGasto(g) ? '🏦 saiu do saldo' : '💳 no cartão'}</small></div><span class="lv">${brl(g.amount)}</span></div>`).join('')}</div>`;
 }
+
+function textoBomDia(h, ci) {
+  const hr = new Date().getHours(), saud = hr < 12 ? 'Bom dia' : hr < 18 ? 'Boa tarde' : 'Boa noite', dt = new Date(Number(h.t.slice(0, 4)), Number(h.t.slice(5, 7)) - 1, Number(h.t.slice(8)));
+  const sem = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'][dt.getDay()], L = [];
+  L.push(`${saud}, Manu! Hoje é ${sem}, ${fmtDM(h.t)}.`);
+  L.push(`Na conta (Nubank): ${brl(h.saldoHoje)} (${faixaTxt[faixa(h.saldoHoje)]}).`);
+  const lim = addDaysISO(h.t, 7), prox = h.futuros.filter(x => x.date <= lim), sai = sum(prox.flatMap(x => x.outs), o => o.v), ent = sum(prox.flatMap(x => x.ins), o => o.v);
+  L.push(prox.some(x => x.ins.length || x.outs.length) ? `Nos próximos 7 dias: entram ${brl(ent)} e saem ${brl(sai)}.` : 'Nos próximos 7 dias: nada previsto.');
+  const proxFat = h.futuros.find(x => x.outs.some(o => /^fatura do cartão/i.test(o.n)));
+  if (proxFat) { const f = proxFat.outs.find(o => /^fatura do cartão/i.test(o.n)); L.push(`Próxima fatura do cartão: ${brl(f.v)}, dia ${fmtDM(proxFat.date)}.`); }
+  if (h.prox30.saldo < 0 && h.prox30.saldo !== Infinity) L.push(`Atenção: o menor saldo dos próximos 30 dias é ${brl(h.prox30.saldo)}, em ${fmtDM(h.prox30.date)}.`);
+  else L.push('Os próximos 30 dias não têm dia no vermelho.');
+  if (ci.hoje) L.push(ci.hoje.pode > 0 ? `No cartão dá para gastar até ${brl(ci.hoje.pode)} agora, mantendo ${brl(ci.hoje.piso)} de folga.` : 'No cartão, melhor não gastar a mais agora: não sobra além da folga.');
+  const cf = cofresList().filter(c => c.hoje > 0); if (cf.length) L.push(`Guardado nos cofres: ${brl(sum(cf, c => c.hoje))}.`);
+  return L;
+}
 function creditoCard(h) {
   const ci = creditoInfo(h), linha = (x, titulo) => !x ? '' : `<div class="gline2"><div><b>${titulo}</b><small>fatura de ${monthName(x.m).split(' de ')[0].toLowerCase()} (vence ${x.vence})</small></div><span class="gv ${x.pode > 0 ? '' : 'zero'}">${brl(x.pode)}</span></div>
     <small class="gnote">${x.pode > 0 ? `Se gastar tudo isso, ${monthName(x.m).split(' de ')[0].toLowerCase()} termina com ${brl(x.fim)} de sobra.` : `Sem espaço: a sobra de ${monthName(x.m).split(' de ')[0].toLowerCase()} é ${brl(x.sobraFat)} e você quer manter ${brl(x.piso)}.`}${x.novos.length ? ` ⚠️ Mas a conta ficaria negativa a partir do dia ${fmtDM(x.novos[0].date)} por causa dessa compra.` : ''}</small>`;
@@ -312,6 +334,40 @@ function diaXHtml(h, iso) {
   if (x.past) return `<div class="empty">Esse dia já passou. O saldo certo é o do banco.</div>`;
   const f = faixa(x.saldo), items = [...x.ins.map(i => `<span class="n pl">+ ${esc(i.n)} ${brl(i.v)}</span>`), ...x.outs.map(i => `<span class="n mi">− ${esc(i.n)} ${brl(i.v)}</span>`)].join('');
   return `<div class="dsum ${f === 'ok' ? 'ok' : 'bad'}" style="margin:0"><b>${dayLabelFull(x)}: ${brl(x.saldo)}</b><span>${faixaTxt[f]}${items ? '' : ' · só o dia a dia (Uber e mercado)'}</span></div><div class="dm" style="padding:8px 2px 12px">${items}</div>`;
+}
+
+/* ---------- cofres: dinheiro guardado (não é gasto) ---------- */
+function cofresList() {
+  const defs = S.rows.filter(r => r.description.startsWith('__cofre|')).map(r => ({ nome: r.description.slice(8), meta: Number(r.amount), id: r.id }));
+  const nomes = new Set(defs.map(d => d.nome)); S.rows.filter(isCofre).forEach(r => nomes.add(cofreNome(r)));
+  const t = today();
+  return [...nomes].map(nome => {
+    const d = defs.find(x => x.nome === nome), mv = S.rows.filter(r => isCofre(r) && cofreNome(r) === nome).sort((a, b) => a.date.localeCompare(b.date));
+    const sgn = r => (cofreTipo(r) === 'guardar' ? 1 : -1) * Number(r.amount);
+    return { nome, def: d, meta: d ? d.meta : 0, mv, hoje: sum(mv.filter(r => r.date <= t), sgn), previsto: sum(mv, sgn) };
+  });
+}
+function viewCofres() {
+  const l = cofresList();
+  const cards = l.map(c => { const pct = c.meta > 0 ? Math.min(100, Math.max(0, c.previsto / c.meta * 100)) : 0; return `<div class="card cofre"><div class="rrow"><span>🔒 <b>${esc(c.nome)}</b></span><b>${brl(c.hoje)}</b></div>
+    <small>guardado hoje · previsto ${brl(c.previsto)}${c.meta > 0 ? ` · meta ${brl(c.meta)}` : ''}</small>${c.meta > 0 ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}
+    <div class="mvl">${c.mv.map(r => `<div class="lrow" data-a="edit" data-id="${r.id}"><div class="ld"><b>${cofreTipo(r) === 'guardar' ? '➕ Guardar' : '➖ Retirar'}</b><small>${fmtDM(r.date)}</small></div><span class="lv">${brl(r.amount)}</span></div>`).join('') || '<small>Nenhum movimento ainda.</small>'}</div>
+    <div class="actions"><button class="btn sec" data-a="cofre-mov" data-id="guardar|${esc(c.nome)}">Guardar</button><button class="btn sec" data-a="cofre-mov" data-id="retirar|${esc(c.nome)}">Retirar</button></div></div>`; }).join('');
+  return `<div class="top"><button class="linkbtn" data-a="goto" data-id="mais">‹ Voltar</button><h1>Cofres</h1></div>
+    <p class="hint" style="margin-top:0">Dinheiro que ela guarda para um fim (viagem, contas do mês seguinte). Guardar tira da conta na data escolhida; retirar devolve.</p>
+    ${cards || '<div class="card empty">Nenhum cofre ainda.</div>'}<button class="btn block" data-a="cofre-new">+ Novo cofre</button>`;
+}
+function cofreMovForm(tipo, nome) {
+  return `<h2>${tipo === 'guardar' ? 'Guardar em' : 'Retirar de'} ${esc(nome)}</h2><form data-form="cofremov" data-tipo="${tipo}" data-nome="${esc(nome)}">
+    <label>Valor</label><input name="amount" inputmode="decimal" placeholder="0,00" required autofocus>
+    <label>Dia</label><input type="date" name="data" value="${today()}" min="${FIRST}-01" max="${LAST}-31">
+    <small>${tipo === 'guardar' ? 'Sai da conta nesse dia e vai para o cofre.' : 'Volta para a conta nesse dia.'} Se for hoje ou antes, o saldo da conta já muda agora.</small>
+    <div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`;
+}
+// muda o saldo da conta agora (movimento de hoje ou do passado já aconteceu)
+async function ajustaSaldo(delta) {
+  const novo = round2(hojeInfo().saldoHoje + delta), r = S.rows.find(x => x.description === '__saldo'), d = today();
+  await chk(r ? sb.from('transactions').update({ amount: novo, date: d }).eq('id', r.id) : sb.from('transactions').insert(newRow('2000-01', 'expense', '__saldo', novo, d)));
 }
 function viewDias() {
   const m = S.month, days = simulate()[m], red = redDays(days), a = anchorOf();
@@ -359,6 +415,8 @@ function viewTodos() {
 function viewMais() {
   return `<div class="top"><h1>Mais</h1></div>
     <div class="card"><div class="menuitem" data-a="saldo"><div><b>Saldo na conta hoje</b><small>${brl(anchorOf().amount)} em ${anchorOf().date.slice(8)}/${anchorOf().date.slice(5, 7)} · acerte quando olhar o banco</small></div>›</div>
+      <div class="menuitem" data-a="goto" data-id="cofres"><div><b>🔒 Cofres</b><small>Dinheiro guardado: ${brl(sum(cofresList(), c => c.hoje))} hoje</small></div>›</div>
+      <div class="menuitem" data-a="goto" data-id="todos"><div><b>📊 Todos os meses</b><small>Entra, sai, débito e dias no vermelho de cada mês</small></div>›</div>
       <div class="menuitem" data-a="folga"><div><b>Folga que quero manter por mês</b><small>${brl(folgaOf())} · o app só deixa gastar no cartão o que passar disso</small></div>›</div>
       <div class="menuitem" data-a="limit"><div><b>Limite do cartão</b><small>${brl(limite())}</small></div>›</div>
       <div class="menuitem" data-a="import"><div><b>Importar da planilha (Excel)</b><small>Atualiza entradas, saídas e reservas dos meses que estiverem na planilha</small></div>›</div></div>
@@ -368,13 +426,13 @@ function viewMais() {
 function viewVazio() {
   return `<div class="top"><h1>Olá, Manu</h1></div><div class="card"><h3>Primeiro acesso</h3><p>Escolha a planilha do Excel (com uma aba por mês, de dezembro de 2026 a dezembro de 2027). Os dados antigos do app não são apagados.</p><button class="btn block" data-a="import">Escolher a planilha</button><input type="file" id="xlsxfile" accept=".xlsx,.xls" hidden></div>`;
 }
-const NAV = [['hoje', '🏠', 'Hoje'], ['mes', '📅', 'Mês'], ['dias', '🗓️', 'Dias'], ['todos', '📊', 'Todos'], ['quick', '+', 'Anotar gasto'], ['mais', '⋯', 'Mais']];
+const NAV = [['hoje', '🏠', 'Hoje'], ['mes', '📅', 'Mês'], ['quick', '+', 'Anotar gasto'], ['dias', '🗓️', 'Dias'], ['mais', '⋯', 'Mais']];
 function render() {
   const app = $('#app');
   if (!sb) { app.innerHTML = '<div class="login"><h1>Falta configurar</h1></div>'; return; }
   if (!S.user) return renderLogin();
   if (!S.loaded) { app.innerHTML = '<div class="login"><p>Carregando…</p></div>'; return; }
-  const body = !S.rows.length ? viewVazio() : ({ hoje: viewHoje, mes: viewMes, dias: viewDias, todos: viewTodos, mais: viewMais }[S.view])();
+  const body = !S.rows.length ? viewVazio() : ({ hoje: viewHoje, mes: viewMes, dias: viewDias, todos: viewTodos, cofres: viewCofres, mais: viewMais }[S.view])();
   app.innerHTML = `<div class="shell"><nav class="nav"><div class="brand">💚 Finanças</div>${NAV.map(([v, i, l]) => v === 'quick' ? `<button class="quick" data-a="quick"><span>${i}</span>${l}</button>` : `<button class="${S.view === v ? 'on' : ''}" data-a="goto" data-id="${v}"><span>${i}</span>${l}</button>`).join('')}</nav><main class="main">${body}</main></div>`;
 }
 function renderLogin() {
@@ -386,7 +444,7 @@ function renderLogin() {
 /* ---------- formulários ---------- */
 function lineForm(r, type, opts = {}) {
   const t = r?.type || type || 'expense', m = r ? r.date.slice(0, 7) : (opts.month || S.month), day = r ? dayOf(r) : (opts.day || 10);
-  const special = r && isGasto(r), auto = r && /^separado em /i.test(r.description);
+  const special = r && (isGasto(r) || isCofre(r)), auto = r && /^separado em /i.test(r.description);
   const meses = []; for (let k = FIRST; k <= LAST; k = addMonths(k, 1)) meses.push(k);
   return `<h2>${r ? 'Editar' : 'Adicionar'}</h2><form data-form="line" data-id="${r?.id || ''}">
     <div class="qacc"><label class="qc"><input type="radio" name="type" value="income" ${t === 'income' ? 'checked' : ''}><span>💚<b>Entrada</b></span></label><label class="qc"><input type="radio" name="type" value="expense" ${t !== 'income' ? 'checked' : ''}><span>🔻<b>Saída</b></span></label></div>
@@ -405,18 +463,19 @@ function quickForm() {
     <input class="bigamt" name="amount" inputmode="decimal" placeholder="R$ 0,00" required autofocus autocomplete="off">
     <div class="qacc"><label class="qc"><input type="radio" name="pay" value="cartao" ${pay === 'cartao' ? 'checked' : ''}><span>💳<b>No cartão de crédito</b></span></label><label class="qc"><input type="radio" name="pay" value="saldo" ${pay === 'saldo' ? 'checked' : ''}><span>🏦<b>Do saldo (Pix, débito)</b></span></label></div>
     <div class="qgrid">${QCATS.map(([n, i], k) => `<label class="qc"><input type="radio" name="cat" value="${n}" ${(last ? last === n : k === 0) ? 'checked' : ''}><span>${i}<b>${n}</b></span></label>`).join('')}</div>
-    <input name="note" placeholder="Anotação (ex.: Pix para o João)" autocomplete="off">
-    <small>No cartão: entra na fatura. Do saldo: desconta do saldo da conta agora.</small>
+    <label>Em que dia?</label><input type="date" name="data" value="${today()}" min="${FIRST}-01" max="${LAST}-31">
+    <input name="note" placeholder="Anotação (ex.: Pix para o João)" autocomplete="off" style="margin-top:10px">
+    <small>No cartão: entra na fatura do dia escolhido. Do saldo: se for hoje ou antes, desconta agora; se for dia futuro, fica agendado e desconta só nesse dia.</small>
     <div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar gasto</button></div></form>`;
 }
 
 /* ---------- excluir ---------- */
 async function deleteLine(id) {
   const r = S.rows.find(x => x.id === id); if (!r) return;
-  const nome = isGasto(r) ? r.description.slice(7) : r.description;
+  const nome = isGasto(r) || isCofre(r) ? r.description.slice(7) : r.description;
   if (!confirm(`Excluir "${nome}" (${brl(r.amount)}) de ${monthName(r.date.slice(0, 7))}?`)) return;
   const ids = [id];
-  const later = isGasto(r) || isSpecial(r) ? [] : S.rows.filter(x => !isSpecial(x) && !isGasto(x) && x.id !== id && x.type === r.type && x.description === r.description && x.date.slice(0, 7) > r.date.slice(0, 7));
+  const later = isGasto(r) || isCofre(r) || isSpecial(r) ? [] : S.rows.filter(x => !isSpecial(x) && !isGasto(x) && x.id !== id && x.type === r.type && x.description === r.description && x.date.slice(0, 7) > r.date.slice(0, 7));
   if (later.length && confirm(`Excluir também dos ${later.length} meses seguintes?\n\nOK = este mês e todos os seguintes\nCancelar = só este mês`)) ids.push(...later.map(x => x.id));
   const devolve = isCashGasto(r) && confirm(`Esse gasto saiu do saldo. Devolver ${brl(r.amount)} ao saldo da conta?`);
   return run((async () => {
@@ -447,13 +506,13 @@ async function submitForm(form) {
     const month = f.month && f.month >= FIRST && f.month <= LAST ? f.month : S.month;
     const dateFor = mm => `${mm}-${pad(Math.min(dim(mm), Math.max(1, parseInt(f.day) || 1)))}`;
     const cur = id ? S.rows.find(x => x.id === id) : null;
-    const prefix = cur && isGasto(cur) ? cur.description.slice(0, 7) : '';
+    const prefix = cur && (isGasto(cur) || isCofre(cur)) ? cur.description.slice(0, 7) : '';
     if (cur) {
       const orig = cur.description, origM = cur.date.slice(0, 7);
       return run((async () => {
         await chk(sb.from('transactions').update({ description: prefix + desc, amount: round2(v), date: dateFor(month), type }).eq('id', id));
         if (f.rep && !prefix) {
-          const later = S.rows.filter(x => !isSpecial(x) && !isGasto(x) && x.id !== id && x.type === cur.type && x.description === orig && x.date.slice(0, 7) > origM);
+          const later = S.rows.filter(x => !isSpecial(x) && !isGasto(x) && x.id !== id && x.type === cur.type && !isCofre(x) && x.description === orig && x.date.slice(0, 7) > origM);
           for (const x of later) await chk(sb.from('transactions').update({ description: desc, amount: round2(v), date: dateFor(x.date.slice(0, 7)), type }).eq('id', x.id));
         }
       })(), 'Salvo');
@@ -466,14 +525,28 @@ async function submitForm(form) {
     const v = parseMoney(f.amount); if (!(v > 0)) return toast('Informe o valor');
     const pay = f.pay === 'saldo' ? 'saldo' : 'cartao', cat = f.cat || 'Outro';
     try { localStorage.setItem('qcat', cat); localStorage.setItem('qpay', pay); } catch { }
-    const d = today(), mm = ym(d) >= FIRST && ym(d) <= LAST ? ym(d) : S.month;
+    let d = f.data && /^\d{4}-\d{2}-\d{2}$/.test(f.data) ? f.data : today();
+    if (ym(d) < FIRST) d = `${FIRST}-01`; if (ym(d) > LAST) d = `${LAST}-28`;
+    const mm = ym(d), futuro = d > today();
     const desc = `${pay === 'saldo' ? 'Saldo' : 'Gasto'}: ${cat}${f.note?.trim() ? ' · ' + f.note.trim() : ''}`;
     return run((async () => {
-      let novoSaldo = null;
-      if (pay === 'saldo') novoSaldo = round2(hojeInfo().saldoHoje - v);   // desconta já do saldo da conta
-      await chk(sb.from('transactions').insert(newRow(mm, 'expense', desc, v, ym(d) === mm ? d : `${mm}-01`)));
-      if (novoSaldo !== null) { const r = S.rows.find(x => x.description === '__saldo'); await chk(r ? sb.from('transactions').update({ amount: novoSaldo, date: d }).eq('id', r.id) : sb.from('transactions').insert(newRow('2000-01', 'expense', '__saldo', novoSaldo, d))); }
-    })(), pay === 'saldo' ? 'Gasto anotado e descontado do saldo ✓' : 'Gasto anotado no cartão ✓');
+      const desconta = pay === 'saldo' && !futuro ? round2(hojeInfo().saldoHoje - v) : null;   // hoje ou passado: já saiu da conta
+      await chk(sb.from('transactions').insert(newRow(mm, 'expense', desc, v, d)));
+      if (desconta !== null) { const r = S.rows.find(x => x.description === '__saldo'); await chk(r ? sb.from('transactions').update({ amount: desconta, date: today() }).eq('id', r.id) : sb.from('transactions').insert(newRow('2000-01', 'expense', '__saldo', desconta, today()))); }
+    })(), pay === 'saldo' ? (futuro ? `Pix agendado para ${fmtDM(d)} ✓` : 'Gasto anotado e descontado do saldo ✓') : `Gasto no cartão anotado (${fmtDM(d)}) ✓`);
+  }
+  if (kind === 'cofre') {
+    const nome = f.nome.trim(), meta = parseMoney(f.meta); if (!nome) return toast('Dê um nome ao cofre');
+    return run(chk(sb.from('transactions').insert(newRow('2000-01', 'expense', `__cofre|${nome}`, meta, '2000-01-01'))), 'Cofre criado');
+  }
+  if (kind === 'cofremov') {
+    const v = parseMoney(f.amount); if (!(v > 0)) return toast('Informe o valor');
+    const tipo = form.dataset.tipo, nome = form.dataset.nome; let d = f.data || today(); if (ym(d) < FIRST) d = `${FIRST}-01`; if (ym(d) > LAST) d = `${LAST}-28`;
+    const agora = d <= today();
+    return run((async () => {
+      await chk(sb.from('transactions').insert(newRow(ym(d), tipo === 'guardar' ? 'expense' : 'income', `Cofre: ${nome} · ${tipo}`, v, d)));
+      if (agora) await ajustaSaldo(tipo === 'guardar' ? -v : v);
+    })(), tipo === 'guardar' ? `Guardado no cofre ${nome} ✓` : `Retirado do cofre ${nome} ✓`);
   }
   if (kind === 'saldo') {
     const v = parseMoney(f.amount), r = S.rows.find(x => x.description === '__saldo'), d = today(), vb = parseMoney(f.bradesco), rb = S.rows.find(x => x.description === '__bradesco');
@@ -555,6 +628,8 @@ document.addEventListener('click', async e => {
     case 'detail': S.detail = true; return render();
     case 'detail-off': S.detail = false; return render();
     case 'folga': e.preventDefault(); return openModal(`<h2>Folga por mês</h2><form data-form="folga"><label>Quanto quer deixar de sobra em cada mês (R$)</label><input name="amount" inputmode="decimal" value="${String(folgaOf()).replace('.', ',')}" required autofocus><small>É o "colchão" que você não quer gastar. O app mostra quanto dá para gastar no cartão sem passar dele.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
+    case 'cofre-new': return openModal(`<h2>Novo cofre</h2><form data-form="cofre"><label>Nome</label><input name="nome" placeholder="Ex.: Viagem, Contas de março" required autofocus><label>Meta (opcional)</label><input name="meta" inputmode="decimal" placeholder="0,00"><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Criar</button></div></form>`);
+    case 'cofre-mov': { const [tp, ...nm] = id.split('|'); return openModal(cofreMovForm(tp, nm.join('|'))); }
     case 'limit': return openModal(`<h2>Limite do cartão</h2><form data-form="limit"><label>Limite total</label><input name="amount" inputmode="decimal" value="${String(limite()).replace('.', ',')}" required autofocus><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
     case 'import': return $('#xlsxfile').click();
     case 'logout': await sb.auth.signOut(); S.user = null; S.loaded = false; return render();
