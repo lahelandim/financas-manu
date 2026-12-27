@@ -32,7 +32,7 @@ function closeModal() { $('#modal').hidden = true; $('#modal').innerHTML = ''; }
 // Os lançamentos ficam na tabela "transactions", presos a uma conta só deste app ("Planilha da Manu").
 // Ela é marcada como reserva e a categoria como transferência, para o app antigo ignorar tudo isso.
 const ACCT_NAME = 'Planilha da Manu', CAT_NAME = 'Planilha (app novo)';
-const S = { user: null, acct: null, cat: null, rows: [], month: null, view: 'mes', authErr: '', loaded: false };
+const S = { user: null, acct: null, cat: null, rows: [], month: null, view: 'hoje', authErr: '', loaded: false };
 const FIRST = '2026-12', LAST = '2027-12';
 const isSpecial = r => r.description.startsWith('__');
 const isGasto = r => r.description.startsWith('Gasto: ');
@@ -186,6 +186,63 @@ function simulate() {
   return out;
 }
 const redDays = days => days.filter(x => x.status === 'bad');
+
+/* ---------- Hoje: a conta dela agora, quanto vai ter em cada dia e quanto pode gastar (lógica do controle do Lahel) ---------- */
+const BRADESCO_DEFAULT = 115.80, LIMITE_AMARELO = 200;
+const bradescoOf = () => { const r = S.rows.find(x => x.description === '__bradesco'); return r ? Number(r.amount) : BRADESCO_DEFAULT; };
+const faixa = v => v < 0 ? 'bad' : v < LIMITE_AMARELO ? 'warn' : 'ok';
+const faixaTxt = { bad: 'no vermelho', warn: 'apertado', ok: 'tranquilo' };
+const fmtDM = d => `${d.slice(8)}/${d.slice(5, 7)}`;
+function hojeInfo() {
+  const sim = simulate(), a = anchorOf(); let t = today();
+  if (t < FIRST + '-01') t = FIRST + '-01'; if (t > LAST + '-31') t = a.date;
+  const m = ym(t), days = sim[m] || [], dayT = days.find(x => x.date === t);
+  const saldoHoje = t <= a.date || !dayT ? a.amount : dayT.saldo;
+  const futuros = []; Object.keys(sim).sort().forEach(k => sim[k].forEach(x => { if (!x.past && x.date > t) futuros.push(x); }));
+  const resto = days.filter(x => !x.past && x.date > t), fimMes = (days.filter(x => !x.past).pop() || { saldo: saldoHoje }).saldo;
+  const minMes = resto.reduce((b, x) => (x.saldo < b.saldo ? x : b), { saldo: Infinity, date: t });
+  const seguro = resto.length ? Math.max(0, minMes.saldo) : 0;
+  const prox30 = futuros.filter(x => x.date <= addDaysISO(t, 30)).reduce((b, x) => (x.saldo < b.saldo ? x : b), { saldo: Infinity, date: t });
+  return { sim, a, t, m, days, saldoHoje, fimMes, minMes, seguro, podeDia: resto.length ? seguro / resto.length : 0, restantes: resto.length, prox30, futuros };
+}
+const addDaysISO = (iso, n) => { const d = new Date(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8)) + n); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+function saldoChart(days, t) {
+  const pts = days.filter(x => !x.past); if (pts.length < 2) return '';
+  const W = 320, H = 120, vals = pts.map(x => x.saldo), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals), span = hi - lo || 1;
+  const sx = i => 8 + i * (W - 16) / (pts.length - 1), sy = v => 8 + (hi - v) * (H - 16) / span, y0 = sy(0);
+  const line = pts.map((x, i) => `${sx(i).toFixed(1)},${sy(x.saldo).toFixed(1)}`).join(' ');
+  const ti = pts.findIndex(x => x.date >= t);
+  return `<svg class="bars" viewBox="0 0 ${W} ${H}"><rect x="0" y="${y0}" width="${W}" height="${Math.max(0, H - y0)}" fill="rgba(214,69,93,.10)"/><line x1="0" x2="${W}" y1="${y0}" y2="${y0}" stroke="var(--line)"/>
+    <polyline points="${line}" fill="none" stroke="var(--brand)" stroke-width="2.2" stroke-linejoin="round"/>${ti >= 0 ? `<circle cx="${sx(ti)}" cy="${sy(pts[ti].saldo)}" r="4" fill="var(--brand)"/>` : ''}</svg>`;
+}
+function dayLabelFull(x) { return `${pad(x.d)}/${x.date.slice(5, 7)} (${WEEK[new Date(Number(x.date.slice(0, 4)), Number(x.date.slice(5, 7)) - 1, x.d).getDay()]})`; }
+function viewHoje() {
+  const h = hojeInfo(), f = faixa(h.saldoHoje), sel = S.diaX || addDaysISO(h.t, 7);
+  const alert = h.prox30.saldo < 0 && h.prox30.saldo !== Infinity
+    ? `<div class="dsum bad"><b>🔴 Saldo no vermelho previsto</b><span>O menor saldo dos próximos 30 dias é ${brl(h.prox30.saldo)}, em ${fmtDM(h.prox30.date)}. Veja a aba Dias.</span></div>`
+    : `<div class="dsum ok"><b>🟢 Sem dia no vermelho nos próximos 30 dias</b><span>O menor saldo previsto é ${brl(h.prox30.saldo === Infinity ? h.saldoHoje : h.prox30.saldo)}.</span></div>`;
+  const prox = h.futuros.filter(x => x.date <= addDaysISO(h.t, 10) && (x.ins.length || x.outs.length));
+  const proxHtml = prox.length ? prox.map(x => [...x.ins.map(i => `<div class="lrow"><div class="ld"><b>${esc(i.n)}</b><small>${dayLabelFull(x)} · entra</small></div><span class="lv inc">${brl(i.v)}</span></div>`), ...x.outs.map(i => `<div class="lrow"><div class="ld"><b>${esc(i.n)}</b><small>${dayLabelFull(x)} · sai</small></div><span class="lv">${brl(i.v)}</span></div>`)].join('')).join('') : '<div class="empty">Nada previsto nos próximos 10 dias.</div>';
+  const a = h.a;
+  return `<div class="top"><h1>Olá, Manu</h1></div>
+    <div class="gcard ${f}"><small>Na conta hoje (Nubank)</small><b>${brl(h.saldoHoje)}</b><span>${faixaTxt[f]}${h.t <= a.date ? ` · saldo de ${fmtDM(a.date)}` : ' · saldo previsto para hoje'} · fim do mês: ${brl(h.fimMes)}</span></div>
+    <div class="card res"><div class="rrow"><span>🔒 Bradesco <small>(reserva, não mexer)</small></span><b>${brl(bradescoOf())}</b></div></div>
+    ${alert}
+    <div class="duo"><div class="big"><small>Pode gastar por dia</small><b class="${h.podeDia > 0 ? 'inc' : 'exp'}">${brl(h.podeDia)}</b></div>
+      <div class="big"><small>Menor saldo no mês</small><b class="${h.minMes.saldo < 0 ? 'exp' : ''}">${h.minMes.saldo === Infinity ? '–' : brl(h.minMes.saldo)}</b></div></div>
+    <p class="hint" style="margin-top:-6px">"Pode gastar por dia" é o que dá para gastar a mais, por dia, até o fim do mês sem a conta ficar negativa. O Uber e o mercado já estão contados.</p>
+    <div class="lsec"><h3>Quanto vou ter no dia…</h3>
+      <div style="padding:6px 0 14px"><input type="date" id="diaX" value="${sel}" min="${h.a.date}" max="${LAST}-31"></div><div id="diaXout">${diaXHtml(h, sel)}</div></div>
+    <div class="card"><h3>Saldo previsto nos próximos 30 dias</h3>${saldoChart([{ date: h.t, saldo: h.saldoHoje, past: false }, ...h.futuros.filter(x => x.date <= addDaysISO(h.t, 30))], h.t)}<small>Abaixo da linha cinza, a conta fica no vermelho.</small></div>
+    <div class="lsec"><h3>Próximos 10 dias</h3>${proxHtml}</div>`;
+}
+function diaXHtml(h, iso) {
+  const m = ym(iso), x = (h.sim[m] || []).find(d => d.date === iso);
+  if (!x) return '<div class="empty">Escolha uma data de dezembro de 2026 a dezembro de 2027.</div>';
+  if (x.past) return `<div class="empty">Esse dia já passou. O saldo certo é o do banco.</div>`;
+  const f = faixa(x.saldo), items = [...x.ins.map(i => `<span class="n pl">+ ${esc(i.n)} ${brl(i.v)}</span>`), ...x.outs.map(i => `<span class="n mi">− ${esc(i.n)} ${brl(i.v)}</span>`)].join('');
+  return `<div class="dsum ${f === 'ok' ? 'ok' : 'bad'}" style="margin:0"><b>${dayLabelFull(x)}: ${brl(x.saldo)}</b><span>${faixaTxt[f]}${items ? '' : ' · só o dia a dia (Uber e mercado)'}</span></div><div class="dm" style="padding:8px 2px 12px">${items}</div>`;
+}
 function viewDias() {
   const m = S.month, days = simulate()[m], red = redDays(days), a = anchorOf();
   const lvl = x => x.past ? '' : x.status;
@@ -240,13 +297,13 @@ function viewMais() {
 function viewVazio() {
   return `<div class="top"><h1>Olá, Manu</h1></div><div class="card"><h3>Primeiro acesso</h3><p>Escolha a planilha do Excel (com uma aba por mês, de dezembro de 2026 a dezembro de 2027). Os dados antigos do app não são apagados.</p><button class="btn block" data-a="import">Escolher a planilha</button><input type="file" id="xlsxfile" accept=".xlsx,.xls" hidden></div>`;
 }
-const NAV = [['mes', '📅', 'Mês'], ['dias', '🗓️', 'Dias'], ['todos', '📊', 'Todos'], ['quick', '+', 'Anotar gasto'], ['mais', '⋯', 'Mais']];
+const NAV = [['hoje', '🏠', 'Hoje'], ['mes', '📅', 'Mês'], ['dias', '🗓️', 'Dias'], ['todos', '📊', 'Todos'], ['quick', '+', 'Anotar gasto'], ['mais', '⋯', 'Mais']];
 function render() {
   const app = $('#app');
   if (!sb) { app.innerHTML = '<div class="login"><h1>Falta configurar</h1></div>'; return; }
   if (!S.user) return renderLogin();
   if (!S.loaded) { app.innerHTML = '<div class="login"><p>Carregando…</p></div>'; return; }
-  const body = !S.rows.length ? viewVazio() : ({ mes: viewMes, dias: viewDias, todos: viewTodos, mais: viewMais }[S.view])();
+  const body = !S.rows.length ? viewVazio() : ({ hoje: viewHoje, mes: viewMes, dias: viewDias, todos: viewTodos, mais: viewMais }[S.view])();
   app.innerHTML = `<div class="shell"><nav class="nav"><div class="brand">💚 Finanças</div>${NAV.map(([v, i, l]) => v === 'quick' ? `<button class="quick" data-a="quick"><span>${i}</span>${l}</button>` : `<button class="${S.view === v ? 'on' : ''}" data-a="goto" data-id="${v}"><span>${i}</span>${l}</button>`).join('')}</nav><main class="main">${body}</main></div>`;
 }
 function renderLogin() {
@@ -302,8 +359,11 @@ async function submitForm(form) {
     return run(chk(sb.from('transactions').insert(newRow(mm, 'expense', desc, v, ym(d) === mm ? d : `${mm}-01`))), 'Gasto anotado ✓');
   }
   if (kind === 'saldo') {
-    const v = parseMoney(f.amount), r = S.rows.find(x => x.description === '__saldo'), d = today();
-    return run(chk(r ? sb.from('transactions').update({ amount: round2(v), date: d }).eq('id', r.id) : sb.from('transactions').insert(newRow('2000-01', 'expense', '__saldo', v, d))), 'Saldo atualizado');
+    const v = parseMoney(f.amount), r = S.rows.find(x => x.description === '__saldo'), d = today(), vb = parseMoney(f.bradesco), rb = S.rows.find(x => x.description === '__bradesco');
+    return run((async () => {
+      await chk(r ? sb.from('transactions').update({ amount: round2(v), date: d }).eq('id', r.id) : sb.from('transactions').insert(newRow('2000-01', 'expense', '__saldo', v, d)));
+      await chk(rb ? sb.from('transactions').update({ amount: round2(vb) }).eq('id', rb.id) : sb.from('transactions').insert(newRow('2000-01', 'expense', '__bradesco', vb, '2000-01-01')));
+    })(), 'Saldo atualizado');
   }
   if (kind === 'reserva') {
     const v = parseMoney(f.amount), rr = reservaRow(S.month);
@@ -369,7 +429,7 @@ document.addEventListener('click', async e => {
     case 'del': if (!confirm('Excluir esta linha?')) return; return run(chk(sb.from('transactions').delete().eq('id', id)), 'Excluído');
     case 'quick': return openModal(quickForm());
     case 'reserva': return openModal(`<h2>Reserva de segurança</h2><form data-form="reserva"><label>Quanto guardar em ${monthName(S.month)}</label><input name="amount" inputmode="decimal" value="${String(calc(S.month).reserva).replace('.', ',')}" required autofocus><small>É o que você não pretende gastar. Sai do que sobra antes de mostrar o débito e o crédito.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
-    case 'saldo': e.preventDefault(); return openModal(`<h2>Saldo na conta hoje</h2><form data-form="saldo"><label>Quanto tem na conta agora (olhe no banco)</label><input name="amount" inputmode="decimal" value="${String(anchorOf().amount).replace('.', ',')}" required autofocus><small>A previsão dia a dia começa daqui, a partir de amanhã.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
+    case 'saldo': e.preventDefault(); return openModal(`<h2>Saldo na conta hoje</h2><form data-form="saldo"><label>Nubank (conta): quanto tem agora (olhe no banco)</label><input name="amount" inputmode="decimal" value="${String(anchorOf().amount).replace('.', ',')}" required autofocus><label>Bradesco (reserva)</label><input name="bradesco" inputmode="decimal" value="${String(bradescoOf()).replace('.', ',')}"><small>A previsão dia a dia começa do saldo do Nubank, a partir de amanhã. Acerte sempre que olhar o banco.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
     case 'detail': S.detail = true; return render();
     case 'detail-off': S.detail = false; return render();
     case 'limit': return openModal(`<h2>Limite do cartão</h2><form data-form="limit"><label>Limite total</label><input name="amount" inputmode="decimal" value="${String(limite()).replace('.', ',')}" required autofocus><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
@@ -379,6 +439,7 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('submit', e => { const form = e.target.closest('form[data-form]'); if (!form) return; e.preventDefault(); submitForm(form); });
 document.addEventListener('change', e => { if (e.target.id === 'xlsxfile' && e.target.files[0]) { readImport(e.target.files[0]); e.target.value = ''; } });
+document.addEventListener('change', e => { if (e.target.id === 'diaX') { S.diaX = e.target.value; const h = hojeInfo(); $('#diaXout').innerHTML = diaXHtml(h, S.diaX); } });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
 /* ---------- início ---------- */

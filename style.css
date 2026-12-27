@@ -134,3 +134,10 @@ input[type=radio]{width:auto}
 .dtbl .pl{color:var(--inc)}.dtbl .mi{color:var(--exp)}.dtbl .pl b,.dtbl .mi b{font-weight:700;white-space:nowrap}
 .dtbl .mut{color:var(--muted)}.dtbl td small{color:var(--muted)}
 @media (prefers-color-scheme:dark){.dtbl tr.bad td.sticky{background:#3a2026}}
+
+/* ---- painel Hoje ---- */
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}
+.big{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px 16px}
+.big small{display:block;font-size:12.5px}
+.big b{display:block;font-size:21px;font-weight:800;margin-top:4px;white-space:nowrap}
+.gcard span{font-size:13px}
