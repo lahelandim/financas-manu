@@ -157,6 +157,8 @@ const uberDay = (m, d) => {
   const dt = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, d), w = dt.getDay(), iso = `${m}-${pad(d)}`;
   return w !== 0 && w !== 6 && !FERIADOS.includes(`${m.slice(5)}-${pad(d)}`) && !SEM_UBER.some(([x, y]) => iso >= x && iso <= y);
 };
+// mercado: ela faz a compra do mês de uma vez, no primeiro sábado depois de receber (dia 5): R$ 300 no vale e o resto no crédito
+const mercadoDia = m => { for (let d = 6; d <= dim(m); d++) if (new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, d).getDay() === 6) return d; return 0; };
 const uberDays = m => Array.from({ length: dim(m) }, (_, i) => i + 1).filter(d => uberDay(m, d)).length;
 function simulate() {
   const a = anchorOf(); let bal = a.amount; const out = {};
@@ -166,7 +168,9 @@ function simulate() {
   for (let m = FIRST; m <= LAST; m = addMonths(m, 1)) {
     const c = calc(m);
     EST_CATS.forEach(k => {
-      const rest = Math.max(0, c.est[k].eff - c.est[k].spent), ok = d => `${m}-${pad(d)}` > a.date && (k === 'Uber' ? uberDay(m, d) : true);
+      const rest = Math.max(0, c.est[k].eff - c.est[k].spent);
+      if (k === 'Mercado') { const dia = mercadoDia(m), iso = `${m}-${pad(dia)}`; if (dia && iso > a.date) addDue(iso, rest); return; }   // uma compra só, num sábado
+      const ok = d => `${m}-${pad(d)}` > a.date && (k === 'Uber' ? uberDay(m, d) : true);
       const nDias = k === 'Uber' ? Array.from({ length: dim(m) }, (_, i) => i + 1).filter(ok).length : dim(m);   // Uber: dias úteis que faltam; o resto: o mês inteiro
       const rate = nDias ? rest / nDias : 0;
       for (let d = 1; d <= dim(m); d++) if (ok(d)) addDue(`${m}-${pad(d)}`, rate);
