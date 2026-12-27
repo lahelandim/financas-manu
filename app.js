@@ -151,7 +151,7 @@ function dayOf(r) {
 }
 const WEEK = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 const UBER_DIA = 32;                                  // R$ 16 de ida + R$ 16 de volta
-const SEM_UBER = [['2027-01-11', '2027-01-30']];      // férias: sem ir ao trabalho
+const SEM_UBER = [['2026-12-31', '2026-12-31'], ['2027-01-11', '2027-01-30']];      // 31/12 sem trabalho; férias de 11 a 30/01
 const CARTAO_FECHA = 4, CARTAO_VENCE = 11;
 const uberDay = (m, d) => {
   const dt = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, d), w = dt.getDay(), iso = `${m}-${pad(d)}`;
@@ -164,7 +164,7 @@ function simulate() {
   const dueAmt = {};
   const addDue = (iso, v) => { const m0 = iso.slice(0, 7), mm = Number(iso.slice(8)) <= CARTAO_FECHA ? m0 : addMonths(m0, 1); dueAmt[mm] = (dueAmt[mm] || 0) + v; };
   for (let m = FIRST; m <= LAST; m = addMonths(m, 1)) {
-    const c = calc(m), uRest = Math.max(0, c.est.Uber.eff - c.est.Uber.spent), nW = uberDays(m), rate = nW ? uRest / nW : 0;
+    const c = calc(m), uRest = Math.max(0, c.est.Uber.eff - c.est.Uber.spent), nW = Array.from({ length: dim(m) }, (_, i) => i + 1).filter(d => `${m}-${pad(d)}` > a.date && uberDay(m, d)).length, rate = nW ? uRest / nW : 0;
     for (let d = 1; d <= dim(m); d++) if (`${m}-${pad(d)}` > a.date && uberDay(m, d)) addDue(`${m}-${pad(d)}`, rate);
     rowsOf(m).filter(r => isGasto(r) && norm(gastoCat(r)) === 'uber' && r.date > a.date).forEach(r => addDue(r.date, Number(r.amount)));
   }
