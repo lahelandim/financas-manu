@@ -122,16 +122,31 @@ function viewMes() {
 }
 
 /* ---------- dia a dia: saldo previsto na conta, dia por dia ---------- */
-const ANCHOR_DEFAULT = { date: '2026-12-23', amount: 169 };   // saldo da conta (Nubank) em 23/12/2026
+const ANCHOR_DEFAULT = { date: '2026-12-27', amount: 0 };   // saldo da conta (Nubank) em 27/12/2026
 const anchorOf = () => { const r = S.rows.find(x => x.description === '__saldo'); return r ? { date: r.date, amount: Number(r.amount), id: r.id } : ANCHOR_DEFAULT; };
-const DAY_RULES = [[/^salario.*40h/, 7], [/^salario/, 5], [/^ferias|^10 dias de ferias/, 8], [/^adiantamento/, 19], [/^separado em/, 1], [/^aluguel/, 5],
-  [/^fatura do cartao/, 11], [/^separado para viagem/, 11], [/^separado para as contas/, 28], [/^consulta/, 15], [/^encargos|^pacote/, 1]];
+// 5º dia útil do mês (sem sábado, domingo e feriados nacionais fixos)
+const FERIADOS = ['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '12-25'];
+function quintoUtil(m) {
+  let n = 0;
+  for (let d = 1; d <= 31; d++) {
+    const dt = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, d), w = dt.getDay();
+    if (w === 0 || w === 6 || FERIADOS.includes(`${m.slice(5)}-${pad(d)}`)) continue;
+    if (++n === 5) return d;
+  }
+  return 7;
+}
+const U5 = 'u5';   // 5º dia útil
+// respostas da Manu: salário dia 5, adiantamento dia 20, férias dia 9, aluguel/água/luz/fatura dia 11, Goiás dia 12,
+// medicamentos, contabilidade, tarifas do banco, inglês, dinheiro separado e consulta no 5º dia útil
+const DAY_RULES = [[/^salario/, 5], [/^ferias|^10 dias de ferias/, 9], [/^adiantamento/, 20], [/^separado em/, 1], [/^aluguel|^agua|^luz/, 11],
+  [/^fatura do cartao/, 11], [/^separado para viagem/, 12], [/^separado para as contas/, U5], [/^consulta/, U5],
+  [/^medicamentos|^contabilidade|^encargos|^pacote|^ingles/, U5]];
 const dim = m => new Date(Number(m.slice(0, 4)), Number(m.slice(5)), 0).getDate();
 function dayOf(r) {
   const d = Number(r.date.slice(8));
   if (isGasto(r) || d !== 1) return Math.min(d, dim(r.date.slice(0, 7)));
   const t = norm(r.description);
-  for (const [re, day] of DAY_RULES) if (re.test(t)) return Math.min(day, dim(r.date.slice(0, 7)));
+  for (const [re, day] of DAY_RULES) if (re.test(t)) { const mm = r.date.slice(0, 7); return Math.min(day === U5 ? quintoUtil(mm) : day, dim(mm)); }
   return 10;
 }
 const WEEK = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
