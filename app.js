@@ -95,7 +95,7 @@ function monthNav() {
 }
 function lineRow(r, v, opts = {}) {
   const sub = opts.sub ? `<small>${opts.sub}</small>` : '';
-  return `<div class="lrow ${opts.est ? 'est' : ''}" ${opts.auto ? '' : `data-a="edit" data-id="${r.id}"`}><div class="ld"><b>${esc(r.description)}</b>${sub}</div><span class="lv ${r.type === 'income' ? 'inc' : ''}">${brl(v)}</span></div>`;
+  return `<div class="lrow ${opts.est ? 'est' : ''}" data-a="edit" data-id="${r.id}"><div class="ld"><b>${esc(r.description)}</b>${sub}</div><span class="lv ${r.type === 'income' ? 'inc' : ''}">${brl(v)}</span></div>`;
 }
 function viewMes() {
   const c = calc(S.month);
@@ -186,7 +186,7 @@ function simulate(opts = {}) {
       if (estLines.has(r) || (isGasto(r) && !isCashGasto(r))) return;   // o que vai no cartão entra na fatura
       const d = dayOf(r), f = flows[d], inc = r.type === 'income';
       const v = inc && /^separado em /i.test(r.description) ? prevAuto(m, r) : Number(r.amount);
-      if (inc) { f.inV += v; f.ins.push({ n: r.description, v }); } else { f.outV += v; f.outs.push({ n: isGasto(r) ? r.description.slice(7) : r.description, v }); }
+      if (inc) { f.inV += v; f.ins.push({ n: r.description, v, id: r.id }); } else { f.outV += v; f.outs.push({ n: isGasto(r) ? r.description.slice(7) : r.description, v, id: r.id }); }
     });
     if (dueAmt[m]) { const f = flows[Math.min(CARTAO_VENCE, n)]; f.outV += dueAmt[m]; f.outs.push({ n: 'Compras no cartão (Uber, mercado e outras)', v: dueAmt[m] }); }
     const estOf = () => 0;   // nada do dia a dia sai da conta no dia: tudo vai para a fatura do cartão
@@ -273,7 +273,7 @@ function viewHoje() {
     ? `<div class="dsum bad"><b>🔴 Saldo no vermelho previsto</b><span>O menor saldo dos próximos 30 dias é ${brl(h.prox30.saldo)}, em ${fmtDM(h.prox30.date)}. Veja a aba Dias.</span></div>`
     : `<div class="dsum ok"><b>🟢 Sem dia no vermelho nos próximos 30 dias</b><span>O menor saldo previsto é ${brl(h.prox30.saldo === Infinity ? h.saldoHoje : h.prox30.saldo)}.</span></div>`;
   const prox = h.futuros.filter(x => x.date <= addDaysISO(h.t, 10) && (x.ins.length || x.outs.length));
-  const proxHtml = prox.length ? prox.map(x => [...x.ins.map(i => `<div class="lrow"><div class="ld"><b>${esc(i.n)}</b><small>${dayLabelFull(x)} · entra</small></div><span class="lv inc">${brl(i.v)}</span></div>`), ...x.outs.map(i => `<div class="lrow"><div class="ld"><b>${esc(i.n)}</b><small>${dayLabelFull(x)} · sai</small></div><span class="lv">${brl(i.v)}</span></div>`)].join('')).join('') : '<div class="empty">Nada previsto nos próximos 10 dias.</div>';
+  const proxHtml = prox.length ? prox.map(x => [...x.ins.map(i => `<div class="lrow" ${i.id ? `data-a="edit" data-id="${i.id}"` : ''}><div class="ld"><b>${esc(i.n)}</b><small>${dayLabelFull(x)} · entra</small></div><span class="lv inc">${brl(i.v)}</span></div>`), ...x.outs.map(i => `<div class="lrow" ${i.id ? `data-a="edit" data-id="${i.id}"` : ''}><div class="ld"><b>${esc(i.n)}</b><small>${dayLabelFull(x)} · sai</small></div><span class="lv">${brl(i.v)}</span></div>`)].join('')).join('') : '<div class="empty">Nada previsto nos próximos 10 dias.</div>';
   const a = h.a;
   return `<div class="top"><h1>Olá, Manu</h1></div>
     <div class="gcard ${f}"><small>Na conta hoje (Nubank)</small><b>${brl(h.saldoHoje)}</b><span>${faixaTxt[f]}${h.t <= a.date ? ` · saldo de ${fmtDM(a.date)}` : ' · saldo previsto para hoje'} · fim do mês: ${brl(h.fimMes)}</span></div>
@@ -316,9 +316,9 @@ function viewDias() {
     : `<div class="dsum ok"><b>🟢 Nenhum dia no vermelho</b><span>${days.every(x => x.past) ? 'Mês já passou.' : 'O saldo da conta fica positivo o mês todo.'}</span></div>`;
   const rows = days.map(x => {
     // cada conta numa linha, com o nome e o valor dela
-    const items = [...x.ins.map(t => `<div class="it pl"><span>+ ${esc(t.n)}</span><b>${brl(t.v)}</b></div>`), ...x.outs.map(t => `<div class="it mi"><span>− ${esc(t.n)}</span><b>${brl(t.v)}</b></div>`)].join('');
+    const items = [...x.ins.map(t => `<div class="it pl" ${t.id ? `data-a="edit" data-id="${t.id}"` : ''}><span>+ ${esc(t.n)}</span><b>${brl(t.v)}</b></div>`), ...x.outs.map(t => `<div class="it mi" ${t.id ? `data-a="edit" data-id="${t.id}"` : ''}><span>− ${esc(t.n)}</span><b>${brl(t.v)}</b></div>`)].join('');
     const dow = WEEK[new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, x.d).getDay()];
-    return `<div class="drow ${lvl(x)} ${x.past ? 'past' : ''}"><div class="dd"><b>${pad(x.d)}</b><small>${dow}</small></div>
+    return `<div class="drow ${lvl(x)} ${x.past ? 'past' : ''}"><div class="dd" data-a="add-dia" data-id="${x.date}"><b>${pad(x.d)}</b><small>${dow}</small><small class="plus">＋</small></div>
       <div class="dm">${x.past ? '<small>já passou</small>' : items || '<small>sem movimento</small>'}</div>
       <b class="ds">${x.past ? '—' : brl(x.saldo)}</b></div>`;
   }).join('');
@@ -330,13 +330,13 @@ function viewDias() {
 
 function viewDetalhe() {
   const m = S.month, days = simulate()[m], t = today(), a = anchorOf();
-  const cell = (list, cls) => list.length ? list.map(i => `<div class="${cls}">${esc(i.n)} <b>${brl(i.v)}</b></div>`).join('') : '<span class="mut">–</span>';
+  const cell = (list, cls) => list.length ? list.map(i => `<div class="${cls}" ${i.id ? `data-a="edit" data-id="${i.id}"` : ''}>${esc(i.n)} <b>${brl(i.v)}</b></div>`).join('') : '<span class="mut">–</span>';
   const hoje = days.find(x => x.date === t), amanha = hoje && days.find(x => x.d === hoje.d + 1 && !x.past);
   const card = hoje && !hoje.past
     ? `<div class="gcard ${hoje.pode > 0 ? 'ok' : 'bad'}"><small>Hoje (${pad(hoje.d)}/${m.slice(5)}) você pode gastar</small><b>${brl(hoje.pode)}</b><span>${hoje.pode > 0 ? `Diária do mês: ${brl(hoje.diaria)}. Se não gastar nada hoje, amanhã serão ${brl(amanha ? Math.max(0, Math.min(amanha.rest + hoje.extra, Math.max(0, amanha.saldo + hoje.extra))) : 0)}.` : 'O saldo da conta está curto hoje: segure os gastos extras.'}</span></div>` : '';
   const free = days.filter(x => !x.past).length;
   const info = `<div class="dsum ${days.diaria > 0 ? 'ok' : 'bad'}"><b>Diária do mês: ${brl(days.diaria)}</b><span>${free ? `Sobra livre de ${brl(days.gross)} ÷ ${free} dias. O que você não gastar num dia soma no seguinte.` : 'Mês já passou.'}</span></div>`;
-  const rows = days.map(x => `<tr class="${x.past ? 'past' : x.status}"><td class="sticky"><b>${pad(x.d)}</b> <small>${WEEK[new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, x.d).getDay()]}</small></td>
+  const rows = days.map(x => `<tr class="${x.past ? 'past' : x.status}"><td class="sticky" data-a="add-dia" data-id="${x.date}"><b>${pad(x.d)}</b> <small>${WEEK[new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, x.d).getDay()]}</small></td>
       <td>${x.past ? '<span class="mut">já passou</span>' : cell(x.ins, 'pl')}</td><td>${x.past ? '' : cell(x.outs, 'mi')}</td>
       <td class="num">${x.past ? '' : x.est ? '−' + brl(x.est) : '–'}</td><td class="num"><b>${x.past ? '—' : brl(x.saldo)}</b></td>
       <td class="num">${x.past ? '' : brl(x.diaria)}</td><td class="num"><b>${x.past ? '' : brl(x.pode)}</b>${x.past || !x.extra ? '' : `<small> gastei ${brl(x.extra)}</small>`}</td></tr>`).join('');
@@ -379,11 +379,18 @@ function renderLogin() {
 }
 
 /* ---------- formulários ---------- */
-function lineForm(r, type) {
-  return `<h2>${r ? 'Editar' : type === 'income' ? 'Nova entrada' : 'Nova saída'}</h2><form data-form="line" data-id="${r?.id || ''}" data-type="${r?.type || type}">
-    <label>Descrição</label><input name="description" value="${esc(r?.description || '')}" required>
+function lineForm(r, type, opts = {}) {
+  const t = r?.type || type || 'expense', m = r ? r.date.slice(0, 7) : (opts.month || S.month), day = r ? dayOf(r) : (opts.day || 10);
+  const special = r && isGasto(r), auto = r && /^separado em /i.test(r.description);
+  const meses = []; for (let k = FIRST; k <= LAST; k = addMonths(k, 1)) meses.push(k);
+  return `<h2>${r ? 'Editar' : 'Adicionar'}</h2><form data-form="line" data-id="${r?.id || ''}">
+    <div class="qacc"><label class="qc"><input type="radio" name="type" value="income" ${t === 'income' ? 'checked' : ''}><span>💚<b>Entrada</b></span></label><label class="qc"><input type="radio" name="type" value="expense" ${t !== 'income' ? 'checked' : ''}><span>🔻<b>Saída</b></span></label></div>
+    <label>Descrição</label><input name="description" value="${esc(r ? (special ? r.description.slice(7) : r.description) : '')}" required>
     <div class="two"><div><label>Valor</label><input name="amount" inputmode="decimal" placeholder="0,00" value="${r ? String(r.amount).replace('.', ',') : ''}" required></div>
-    <div><label>Dia do mês</label><input name="day" type="number" min="1" max="31" value="${r ? dayOf(r) : 10}" required></div></div>
+    <div><label>Dia do mês</label><input name="day" type="number" min="1" max="31" value="${day}" required></div></div>
+    <label>Mês</label><select name="month">${meses.map(k => `<option value="${k}" ${k === m ? 'selected' : ''}>${monthName(k)}</option>`).join('')}</select>
+    ${auto ? '<small>O valor desta entrada vem do que foi separado no mês anterior.</small>' : ''}
+    ${special ? '<small>Gasto anotado: se for do saldo, o valor já foi descontado da conta quando você anotou.</small>' : `<label class="check"><input type="checkbox" name="rep"> ${r ? 'Aplicar também aos meses seguintes (mesmo nome)' : 'Repetir em todos os meses até dezembro de 2027'}</label>`}
     <div class="actions">${r ? '<button type="button" class="btn danger" data-a="del" data-id="' + r.id + '">Excluir</button>' : ''}<button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`;
 }
 const QCATS = [['Uber', '🚕'], ['Mercado', '🛒'], ['Roupas e calçados', '👟'], ['Coisas de casa', '🛋️'], ['Remédios e consultas', '💊'], ['Outro', '📦']];
@@ -396,6 +403,24 @@ function quickForm() {
     <input name="note" placeholder="Anotação (ex.: Pix para o João)" autocomplete="off">
     <small>No cartão: entra na fatura. Do saldo: desconta do saldo da conta agora.</small>
     <div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar gasto</button></div></form>`;
+}
+
+/* ---------- excluir ---------- */
+async function deleteLine(id) {
+  const r = S.rows.find(x => x.id === id); if (!r) return;
+  const nome = isGasto(r) ? r.description.slice(7) : r.description;
+  if (!confirm(`Excluir "${nome}" (${brl(r.amount)}) de ${monthName(r.date.slice(0, 7))}?`)) return;
+  const ids = [id];
+  const later = isGasto(r) || isSpecial(r) ? [] : S.rows.filter(x => !isSpecial(x) && !isGasto(x) && x.id !== id && x.type === r.type && x.description === r.description && x.date.slice(0, 7) > r.date.slice(0, 7));
+  if (later.length && confirm(`Excluir também dos ${later.length} meses seguintes?\n\nOK = este mês e todos os seguintes\nCancelar = só este mês`)) ids.push(...later.map(x => x.id));
+  const devolve = isCashGasto(r) && confirm(`Esse gasto saiu do saldo. Devolver ${brl(r.amount)} ao saldo da conta?`);
+  return run((async () => {
+    for (let i = 0; i < ids.length; i += 50) await chk(sb.from('transactions').delete().in('id', ids.slice(i, i + 50)));
+    if (devolve) {
+      const sr = S.rows.find(x => x.description === '__saldo'), novo = round2((sr ? Number(sr.amount) : anchorOf().amount) + Number(r.amount));
+      await chk(sr ? sb.from('transactions').update({ amount: novo }).eq('id', sr.id) : sb.from('transactions').insert(newRow('2000-01', 'expense', '__saldo', novo, today())));
+    }
+  })(), ids.length > 1 ? `${ids.length} linhas excluídas` : 'Excluído');
 }
 
 /* ---------- gravação ---------- */
@@ -412,12 +437,25 @@ async function submitForm(form) {
     S.authErr = ''; return boot();
   }
   if (kind === 'line') {
-    const v = parseMoney(f.amount), id = form.dataset.id;
-    if (!(v >= 0)) return toast('Informe o valor');
-    const cur = id ? S.rows.find(x => x.id === id) : null, mm = cur ? cur.date.slice(0, 7) : S.month;
-    const dd = `${mm}-${pad(Math.min(dim(mm), Math.max(1, parseInt(f.day) || 1)))}`;
-    if (id) return run(chk(sb.from('transactions').update({ description: f.description.trim(), amount: round2(v), date: dd }).eq('id', id)), 'Salvo');
-    return run(chk(sb.from('transactions').insert(newRow(mm, form.dataset.type, f.description.trim(), v, dd))), 'Adicionado');
+    const v = parseMoney(f.amount), id = form.dataset.id, type = f.type === 'income' ? 'income' : 'expense', desc = f.description.trim();
+    if (!(v >= 0) || !desc) return toast('Confira a descrição e o valor');
+    const month = f.month && f.month >= FIRST && f.month <= LAST ? f.month : S.month;
+    const dateFor = mm => `${mm}-${pad(Math.min(dim(mm), Math.max(1, parseInt(f.day) || 1)))}`;
+    const cur = id ? S.rows.find(x => x.id === id) : null;
+    const prefix = cur && isGasto(cur) ? cur.description.slice(0, 7) : '';
+    if (cur) {
+      const orig = cur.description, origM = cur.date.slice(0, 7);
+      return run((async () => {
+        await chk(sb.from('transactions').update({ description: prefix + desc, amount: round2(v), date: dateFor(month), type }).eq('id', id));
+        if (f.rep && !prefix) {
+          const later = S.rows.filter(x => !isSpecial(x) && !isGasto(x) && x.id !== id && x.type === cur.type && x.description === orig && x.date.slice(0, 7) > origM);
+          for (const x of later) await chk(sb.from('transactions').update({ description: desc, amount: round2(v), date: dateFor(x.date.slice(0, 7)), type }).eq('id', x.id));
+        }
+      })(), 'Salvo');
+    }
+    const rows = [newRow(month, type, desc, v, dateFor(month))];
+    if (f.rep) for (let mm = addMonths(month, 1); mm <= LAST; mm = addMonths(mm, 1)) rows.push(newRow(mm, type, desc, v, dateFor(mm)));
+    return run(insertRows(rows), rows.length > 1 ? `Adicionado em ${rows.length} meses` : 'Adicionado');
   }
   if (kind === 'quick') {
     const v = parseMoney(f.amount); if (!(v > 0)) return toast('Informe o valor');
@@ -504,7 +542,8 @@ document.addEventListener('click', async e => {
     case 'open-month': S.month = id; S.view = 'mes'; return render();
     case 'add': return openModal(lineForm(null, id));
     case 'edit': return openModal(lineForm(byId()));
-    case 'del': if (!confirm('Excluir esta linha?')) return; return run(chk(sb.from('transactions').delete().eq('id', id)), 'Excluído');
+    case 'del': return deleteLine(id);
+    case 'add-dia': return openModal(lineForm(null, 'expense', { month: id.slice(0, 7), day: Number(id.slice(8)) }));
     case 'quick': return openModal(quickForm());
     case 'reserva': return openModal(`<h2>Reserva de segurança</h2><form data-form="reserva"><label>Quanto guardar em ${monthName(S.month)}</label><input name="amount" inputmode="decimal" value="${String(calc(S.month).reserva).replace('.', ',')}" required autofocus><small>É o que você não pretende gastar. Sai do que sobra antes de mostrar o débito e o crédito.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);
     case 'saldo': e.preventDefault(); return openModal(`<h2>Saldo na conta hoje</h2><form data-form="saldo"><label>Nubank (conta): quanto tem agora (olhe no banco)</label><input name="amount" inputmode="decimal" value="${String(anchorOf().amount).replace('.', ',')}" required autofocus><label>Bradesco (reserva)</label><input name="bradesco" inputmode="decimal" value="${String(bradescoOf()).replace('.', ',')}"><small>A previsão dia a dia começa do saldo do Nubank, a partir de amanhã. Acerte sempre que olhar o banco.</small><div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar</button></div></form>`);

@@ -157,3 +157,9 @@ input[type=radio]{width:auto}
 
 .linkbtn{background:none;border:0;color:var(--brand-d);font-weight:600;font-size:13px;padding:6px 0}
 .soft{display:flex;justify-content:space-between;align-items:center;background:var(--bg);border-radius:12px;padding:10px 12px;font-size:14px}
+
+/* toque nas contas e nos dias */
+.drow .dm .it[data-a],.dtbl [data-a]{cursor:pointer}
+.drow .dd{cursor:pointer}.drow .dd .plus{color:var(--brand);font-weight:700;opacity:.7}
+.check{display:flex;align-items:center;gap:8px;color:var(--text);font-size:14.5px;margin-top:12px}.check input{width:20px;height:20px;accent-color:var(--brand)}
+select{width:100%;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:11px 12px;font:inherit;color:inherit}
