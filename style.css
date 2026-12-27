@@ -141,3 +141,9 @@ input[type=radio]{width:auto}
 .big small{display:block;font-size:12.5px}
 .big b{display:block;font-size:21px;font-weight:800;margin-top:4px;white-space:nowrap}
 .gcard span{font-size:13px}
+
+/* aba Dias: uma linha por conta, com o valor */
+.drow{grid-template-columns:44px 1fr 98px}.dhead{grid-template-columns:44px 1fr 98px}
+.drow .dm .it{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;font-weight:600;line-height:1.35;padding:1px 0}
+.drow .dm .it span{min-width:0}.drow .dm .it b{white-space:nowrap;font-weight:700}
+.drow .dm .it.pl{color:var(--inc)}.drow .dm .it.mi{color:var(--exp)}

@@ -277,17 +277,17 @@ function viewDias() {
     ? `<div class="dsum bad"><b>🔴 ${red.length} ${red.length > 1 ? 'dias' : 'dia'} no vermelho</b><span>${red.length > 1 ? `de ${pad(red[0].d)} a ${pad(red[red.length - 1].d)}` : `dia ${pad(red[0].d)}`}: o saldo da conta fica negativo. Pior saldo: ${brl(Math.min(...red.map(x => x.saldo)))}</span></div>`
     : `<div class="dsum ok"><b>🟢 Nenhum dia no vermelho</b><span>${days.every(x => x.past) ? 'Mês já passou.' : 'O saldo da conta fica positivo o mês todo.'}</span></div>`;
   const rows = days.map(x => {
-    const items = [...x.ins.map(t => `<span class="n pl">+ ${esc(t.n)}</span>`), ...x.outs.map(t => `<span class="n mi">− ${esc(t.n)}</span>`)].join('');
+    // cada conta numa linha, com o nome e o valor dela
+    const items = [...x.ins.map(t => `<div class="it pl"><span>+ ${esc(t.n)}</span><b>${brl(t.v)}</b></div>`), ...x.outs.map(t => `<div class="it mi"><span>− ${esc(t.n)}</span><b>${brl(t.v)}</b></div>`)].join('');
     const dow = WEEK[new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, x.d).getDay()];
-    const real = x.outV - x.est;
     return `<div class="drow ${lvl(x)} ${x.past ? 'past' : ''}"><div class="dd"><b>${pad(x.d)}</b><small>${dow}</small></div>
-      <div class="dm">${x.past ? '<small>já passou</small>' : items || '<small>só o dia a dia</small>'}${!x.past && (x.inV || real > 0) ? `<small>${x.inV ? '+' + brl(x.inV) + ' ' : ''}${real > 0 ? '−' + brl(real) : ''}</small>` : ''}</div>
+      <div class="dm">${x.past ? '<small>já passou</small>' : items || '<small>sem movimento</small>'}</div>
       <b class="ds">${x.past ? '—' : brl(x.saldo)}</b></div>`;
   }).join('');
   if (S.detail) return viewDetalhe();
   return `<div class="top"><h1>Dia a dia</h1></div>${monthNav()}<button class="btn block" data-a="detail" style="margin-bottom:12px">📋 Detalhar: planilha dia a dia e quanto posso gastar por dia</button>${summary}
-    <div class="card dtab"><div class="dhead"><span>Dia</span><span>O que mexe</span><span>Saldo</span></div>${rows}</div>
-    <p class="hint">Saldo previsto na conta, começando com ${brl(a.amount)} em ${a.date.slice(8)}/${a.date.slice(5, 7)}. O dia a dia (Uber, mercado etc.) é a estimativa espalhada pelos dias. Vermelho: saldo negativo. Amarelo: abaixo da reserva de segurança. <a href="#" data-a="saldo">Acertar o saldo de hoje</a></p>`;
+    <div class="card dtab"><div class="dhead"><span>Dia</span><span>Saídas e entradas (cada conta e o valor)</span><span>Na conta</span></div>${rows}</div>
+    <p class="hint">Saldo previsto na conta, começando com ${brl(a.amount)} em ${a.date.slice(8)}/${a.date.slice(5, 7)}. Uber e mercado vão no cartão e saem da conta junto com a fatura, no dia 11. Vermelho: saldo negativo. Amarelo: abaixo da reserva de segurança. <a href="#" data-a="saldo">Acertar o saldo de hoje</a></p>`;
 }
 
 function viewDetalhe() {
