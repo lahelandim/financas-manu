@@ -161,10 +161,15 @@ function simulate() {
       const v = inc && /^separado em /i.test(r.description) ? prevAuto(m, r) : Number(r.amount);
       if (inc) { f.inV += v; f.ins.push({ n: r.description, v }); } else { f.outV += v; f.outs.push({ n: isGasto(r) ? r.description.slice(7) : r.description, v }); }
     });
-    const estDay = sum(EST_CATS, k => Math.max(0, c.est[k].eff - c.est[k].spent)) / n;   // o que falta da estimativa, espalhado pelos dias
+    // Uber vai e volta do trabalho: só nos dias úteis; mercado e o resto, espalhados por todos os dias
+    const util = d => { const dt = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, d), w = dt.getDay(); return w !== 0 && w !== 6 && !FERIADOS.includes(`${m.slice(5)}-${pad(d)}`); };
+    const nUtil = Math.max(1, Array.from({ length: n }, (_, i) => i + 1).filter(util).length);
+    const rest = k => Math.max(0, c.est[k].eff - c.est[k].spent), uberRest = rest('Uber'), outrosRest = sum(EST_CATS.filter(k => k !== 'Uber'), rest);
+    const estOf = d => outrosRest / n + (util(d) ? uberRest / nUtil : 0);
     const days = [], reserva = c.reserva;
     for (let d = 1; d <= n; d++) {
       const date = `${m}-${pad(d)}`, f = flows[d], past = date <= a.date;
+      const estDay = estOf(d);
       if (!past) bal += f.inV - f.outV - estDay;
       days.push({ d, date, past, ins: f.ins, outs: f.outs, inV: f.inV, outV: f.outV + (past ? 0 : estDay), est: past ? 0 : estDay, saldo: bal,
         status: past ? 'past' : bal < 0 ? 'bad' : bal < reserva ? 'warn' : 'ok' });
