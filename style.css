@@ -163,3 +163,6 @@ input[type=radio]{width:auto}
 .drow .dd{cursor:pointer}.drow .dd .plus{color:var(--brand);font-weight:700;opacity:.7}
 .check{display:flex;align-items:center;gap:8px;color:var(--text);font-size:14.5px;margin-top:12px}.check input{width:20px;height:20px;accent-color:var(--brand)}
 select{width:100%;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:11px 12px;font:inherit;color:inherit}
+
+.drow .dm .it.sub{font-weight:500;font-size:11.5px;color:var(--muted);padding:0 0 0 10px}.drow .dm .it.sub b{font-weight:600}
+.dtbl .sub{font-size:11px;color:var(--muted);padding-left:8px}
