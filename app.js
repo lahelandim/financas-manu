@@ -463,9 +463,11 @@ function quickForm() {
     <input class="bigamt" name="amount" inputmode="decimal" placeholder="R$ 0,00" required autofocus autocomplete="off">
     <div class="qacc"><label class="qc"><input type="radio" name="pay" value="cartao" ${pay === 'cartao' ? 'checked' : ''}><span>💳<b>No cartão de crédito</b></span></label><label class="qc"><input type="radio" name="pay" value="saldo" ${pay === 'saldo' ? 'checked' : ''}><span>🏦<b>Do saldo (Pix, débito)</b></span></label></div>
     <div class="qgrid">${QCATS.map(([n, i], k) => `<label class="qc"><input type="radio" name="cat" value="${n}" ${(last ? last === n : k === 0) ? 'checked' : ''}><span>${i}<b>${n}</b></span></label>`).join('')}</div>
+    <div id="parcBox" ${pay === 'cartao' ? '' : 'hidden'}><label>Parcelou? Em quantas vezes</label>
+      <select name="parc">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 18, 24].map(n => `<option value="${n}">${n === 1 ? 'À vista (1x)' : n + 'x'}</option>`).join('')}</select><small id="parcInfo">O valor digitado é o <b>total da compra</b>. Cada parcela cai numa fatura.</small></div>
     <label>Em que dia?</label><input type="date" name="data" value="${today()}" min="${FIRST}-01" max="${LAST}-31">
     <input name="note" placeholder="Anotação (ex.: Pix para o João)" autocomplete="off" style="margin-top:10px">
-    <small>No cartão: entra na fatura do dia escolhido. Do saldo: se for hoje ou antes, desconta agora; se for dia futuro, fica agendado e desconta só nesse dia.</small>
+    <small>No cartão: a 1ª parcela entra na fatura do dia escolhido e as outras nas faturas seguintes. Do saldo: se for hoje ou antes, desconta agora; se for dia futuro, fica agendado e desconta só nesse dia.</small>
     <div class="actions"><button type="button" class="btn sec" data-a="close">Cancelar</button><button class="btn">Salvar gasto</button></div></form>`;
 }
 
@@ -477,6 +479,11 @@ async function deleteLine(id) {
   const ids = [id];
   const later = isGasto(r) || isCofre(r) || isSpecial(r) ? [] : S.rows.filter(x => !isSpecial(x) && !isGasto(x) && x.id !== id && x.type === r.type && x.description === r.description && x.date.slice(0, 7) > r.date.slice(0, 7));
   if (later.length && confirm(`Excluir também dos ${later.length} meses seguintes?\n\nOK = este mês e todos os seguintes\nCancelar = só este mês`)) ids.push(...later.map(x => x.id));
+  const mp = isGasto(r) && r.description.match(/^(.*) \((\d+)\/(\d+)\)$/);
+  if (mp) {
+    const irmas = S.rows.filter(x => isGasto(x) && x.id !== id && x.description.startsWith(mp[1] + ' (') && new RegExp(`\\(\\d+/${mp[3]}\\)$`).test(x.description));
+    if (irmas.length && confirm(`Essa compra foi parcelada em ${mp[3]}x.\n\nOK = excluir todas as parcelas\nCancelar = só esta parcela`)) ids.push(...irmas.map(x => x.id));
+  }
   const devolve = isCashGasto(r) && confirm(`Esse gasto saiu do saldo. Devolver ${brl(r.amount)} ao saldo da conta?`);
   return run((async () => {
     for (let i = 0; i < ids.length; i += 50) await chk(sb.from('transactions').delete().in('id', ids.slice(i, i + 50)));
@@ -528,7 +535,16 @@ async function submitForm(form) {
     let d = f.data && /^\d{4}-\d{2}-\d{2}$/.test(f.data) ? f.data : today();
     if (ym(d) < FIRST) d = `${FIRST}-01`; if (ym(d) > LAST) d = `${LAST}-28`;
     const mm = ym(d), futuro = d > today();
-    const desc = `${pay === 'saldo' ? 'Saldo' : 'Gasto'}: ${cat}${f.note?.trim() ? ' · ' + f.note.trim() : ''}`;
+    const nParc = pay === 'cartao' ? Math.max(1, Math.min(24, parseInt(f.parc) || 1)) : 1, base = `${pay === 'saldo' ? 'Saldo' : 'Gasto'}: ${cat}${f.note?.trim() ? ' · ' + f.note.trim() : ''}`;
+    const desc = nParc > 1 ? `${base} (1/${nParc})` : base;
+    if (nParc > 1) {
+      const each = round2(v / nParc), rows = [];
+      for (let k = 0; k < nParc; k++) {
+        const mk_ = addMonths(mm, k); if (mk_ > LAST) break;
+        rows.push(newRow(mk_, 'expense', `${base} (${k + 1}/${nParc})`, k === nParc - 1 ? round2(v - each * (nParc - 1)) : each, `${mk_}-${pad(Math.min(Number(d.slice(8)), dim(mk_)))}`));
+      }
+      return run(insertRows(rows), `${rows.length} parcelas anotadas no cartão ✓${rows.length < nParc ? ' (as que passam de dez/2027 ficaram de fora)' : ''}`);
+    }
     return run((async () => {
       const desconta = pay === 'saldo' && !futuro ? round2(hojeInfo().saldoHoje - v) : null;   // hoje ou passado: já saiu da conta
       await chk(sb.from('transactions').insert(newRow(mm, 'expense', desc, v, d)));
@@ -637,6 +653,14 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('submit', e => { const form = e.target.closest('form[data-form]'); if (!form) return; e.preventDefault(); submitForm(form); });
 document.addEventListener('change', e => { if (e.target.id === 'xlsxfile' && e.target.files[0]) { readImport(e.target.files[0]); e.target.value = ''; } });
+function parcInfo(form) {
+  const box = form.querySelector('#parcBox'); if (!box) return;
+  const cartao = form.pay.value === 'cartao'; box.hidden = !cartao;
+  const v = parseMoney(form.amount.value), n = parseInt(form.parc.value) || 1, info = box.querySelector('#parcInfo');
+  info.innerHTML = n > 1 && v > 0 ? `<b>${n}x de ${brl(v / n)}</b> (total ${brl(v)}). A 1ª parcela cai na fatura do dia escolhido; as outras, nas faturas seguintes.` : 'O valor digitado é o <b>total da compra</b>. Cada parcela cai numa fatura.';
+}
+document.addEventListener('input', e => { const f = e.target.closest('form[data-form=quick]'); if (f) parcInfo(f); });
+document.addEventListener('change', e => { const f = e.target.closest('form[data-form=quick]'); if (f) parcInfo(f); });
 document.addEventListener('change', e => { if (e.target.id === 'diaX') { S.diaX = e.target.value; const h = hojeInfo(); $('#diaXout').innerHTML = diaXHtml(h, S.diaX); } });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
